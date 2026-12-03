@@ -23,7 +23,15 @@ export type Photo = {
   anim_duration_ms?: number | null;
   color_profile?: string | null;
   hdr?: number;
+  projection?: string | null; // "equirectangular" for 360° photos (XMP GPano)
   thumbhash?: string | null;
+  favorite?: number;
+  archived?: number;
+  trashed_at?: number | null; // set while in Still's Trash (unix seconds)
+  stack_id?: string | null; // RAW+JPEG pair or burst; only covers appear in grids
+  stack_role?: 'cover' | 'member' | 'raw' | null;
+  stack_count?: number | null; // on covers: frames in the stack (a RAW+JPEG pair counts once)
+  stack_raw?: boolean; // on covers: the stack holds a RAW file
   media_type: string; // 'photo' | 'video'
   thumb_path: string | null;
   duration: number | null; // seconds, for video
@@ -31,7 +39,7 @@ export type Photo = {
 
 export type LayoutItem =
   | { type: 'year-header'; id: string; year: number; count: number; y: number; height: number }
-  | { type: 'day-header'; id: string; title: string; place: string | null; count: number; dateKey: string; y: number; height: number }
+  | { type: 'day-header'; id: string; title: string; place: string | null; count: number; dateKey: string; y: number; height: number; x?: number; width?: number; compact?: boolean }
   | { type: 'photo'; id: string; index: number; photo: Photo; x: number; y: number; width: number; height: number; src?: string };
 
 /** One local calendar day from `get_timeline_summary` (newest first). */

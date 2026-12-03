@@ -32,11 +32,13 @@ const MAX_CLUSTER: usize = 2048;
 // Quality gate: smaller or blurrier faces are stored and may be recognised, but never seed clusters or references.
 pub(crate) const MIN_FACE_PX: f64 = 48.;
 pub(crate) const MIN_BLUR: f64 = 40.;
+/// Detections below this confidence (often half-cut, occluded or not a face) never seed groups.
+pub(crate) const MIN_DET: f64 = 0.7;
 const MAX_EXEMPLARS: usize = 12;
 const EXEMPLAR_POOL: usize = 48;
 /// SQL predicate over a `faces` row aliased `f`; rows scanned before quality was stored stay eligible.
 pub(crate) fn eligible_sql() -> String {
-    format!("(f.face_px IS NULL OR f.face_px>={MIN_FACE_PX}) AND (f.blur IS NULL OR f.blur>={MIN_BLUR})")
+    format!("(f.face_px IS NULL OR f.face_px>={MIN_FACE_PX}) AND (f.blur IS NULL OR f.blur>={MIN_BLUR}) AND (f.detection_score IS NULL OR f.detection_score>={MIN_DET})")
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -425,7 +427,7 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
                 let c = indexing::open_folder(Path::new(&dir))?;
                 c.query_row("SELECT p.id,p.path,p.fs_mtime_ns,p.size,CASE WHEN s.model_version=?2 THEN s.pixel_digest ELSE NULL END,p.media_subtype,p.key_time_ms,p.anim_duration_ms,COALESCE(p.taken_at,p.mtime)
                     FROM photos p LEFT JOIN face_state s ON s.photo_id=p.id
-                    WHERE (COALESCE(p.taken_at,p.mtime)<?1 OR (COALESCE(p.taken_at,p.mtime)=?1 AND p.id<?6)) AND p.available=1 AND p.excluded=0 AND p.media_subtype IN ('still','animated','live','motion_embedded') AND COALESCE(p.pair_role,'')<>'motion'
+                    WHERE (COALESCE(p.taken_at,p.mtime)<?1 OR (COALESCE(p.taken_at,p.mtime)=?1 AND p.id<?6)) AND p.available=1 AND p.excluded=0 AND p.media_subtype IN ('still','animated','live','motion_embedded') AND COALESCE(p.pair_role,'')<>'motion' AND COALESCE(p.stack_role,'cover')='cover'
                     AND (s.photo_id IS NULL OR s.input_revision<>p.fs_mtime_ns||':'||p.size||COALESCE(':key:'||p.key_time_ms,'') OR s.model_version<>?2 OR s.status='running'
                     OR (s.decoder_version<?4 AND ((s.status='failed' AND p.media_format IN ('Heif','Avif')) OR p.media_subtype='animated' OR p.media_format IN ('Heif','Avif'))) OR (s.decoder_version<?5 AND p.media_format IN ('Raw','Jxl')) OR (?3 AND p.media_subtype IN ('live','motion_embedded') AND s.scan_depth<>'deep')
                     OR (s.status='failed' AND s.attempts<3 AND s.retry_after<=unixepoch())) ORDER BY COALESCE(p.taken_at,p.mtime) DESC,p.id DESC LIMIT 1",params![after.0,version,deep,DECODER,STATE_DECODER,after.1],|r|{
@@ -875,6 +877,7 @@ fn commit(
             .map_err(err)?;
             tx.execute("INSERT INTO face_embeddings VALUES(?1,?2,?3,512,?4) ON CONFLICT(face_id,model_version,preprocessing_version) DO UPDATE SET vector=excluded.vector",params![id,version,PREPROCESS,bytes(&v)]).map_err(err)?;
         }
+        split_same_photo(&tx, Some(job.id))?;
     }
     tx.execute("INSERT INTO face_state(photo_id,input_revision,model_version,status,pixel_digest) VALUES(?1,?2,?3,'complete',?4)
         ON CONFLICT(photo_id) DO UPDATE SET input_revision=excluded.input_revision,model_version=excluded.model_version,status='complete',pixel_digest=excluded.pixel_digest,error=NULL,attempts=0,retry_after=0",params![job.id,job.revision,version,result.digest]).map_err(err)?;
@@ -902,22 +905,67 @@ struct Unknown {
     folder: String,
     uuid: String,
     person: Option<String>,
+    photo: i64,
     vector: Vec<f32>,
+    /// Passes the quality gate: may seed a group and shape its average. Others only join one.
+    good: bool,
+}
+
+/// Fewest faces an automatic group needs to become a person; smaller groups stay unknown faces.
+const MIN_GROUP: usize = 3;
+
+/// Two faces in one photo are never one person: within each photo, only the best automatic
+/// match keeps a person, and a user's own assignment always wins. Safe in any row order,
+/// because the winner itself never matches.
+fn split_same_photo(c: &rusqlite::Connection, photo: Option<i64>) -> Result<usize> {
+    c.execute(
+        "UPDATE faces SET person_id=NULL,assignment_source='unassigned',confidence=0
+         WHERE retired=0 AND person_id IS NOT NULL AND assignment_source IN ('automatic','cluster')
+           AND (?1 IS NULL OR photo_id=?1)
+           AND EXISTS(SELECT 1 FROM faces o WHERE o.photo_id=faces.photo_id AND o.person_id=faces.person_id
+               AND o.retired=0 AND o.id<>faces.id
+               AND (o.assignment_source NOT IN ('automatic','cluster')
+                    OR o.confidence>faces.confidence OR (o.confidence=faces.confidence AND o.id<faces.id)))",
+        [photo],
+    )
+    .map_err(err)
+}
+
+/// Keeps one face per photo (the closest to the members' mean), so a group never holds two
+/// people photographed together.
+fn one_per_photo(members: &[usize], faces: &[Unknown]) -> Vec<usize> {
+    let mut sum = vec![0.; DIM];
+    for &i in members {
+        for (a, b) in sum.iter_mut().zip(&faces[i].vector) {
+            *a += b;
+        }
+    }
+    let Ok(mean) = normalized(&sum) else { return members.to_vec() };
+    let mut best: HashMap<i64, (usize, f32)> = HashMap::new();
+    for &i in members {
+        let score = dot(&faces[i].vector, &mean);
+        let entry = best.entry(faces[i].photo).or_insert((i, score));
+        if score > entry.1 {
+            *entry = (i, score);
+        }
+    }
+    let mut kept: Vec<usize> = best.into_values().map(|(i, _)| i).collect();
+    kept.sort();
+    kept
 }
 /// `gated` keeps only faces that pass the quality gate (clustering); classification sees every face.
 /// `regroup` keeps only faces still waiting for a group: never grouped, or alone in a one-face group.
-fn unknowns(state: &AppState, version: &str, gated: bool, regroup: bool) -> Result<Vec<Unknown>> {
+fn unknowns(state: &AppState, version: &str, regroup: bool) -> Result<Vec<Unknown>> {
     let guard = state.db_conn.lock().unwrap();
     let c = guard.as_ref().ok_or("Catalog unavailable")?;
-    let gate = if gated { format!("AND {}", eligible_sql()) } else { String::new() };
     let waiting = if regroup {
-        "AND (v.source='unassigned' OR v.person_uuid IS NULL OR (SELECT COUNT(*) FROM recognition_vectors w WHERE w.person_uuid=v.person_uuid AND w.model_version=?1)=1)"
+        format!("AND (v.source='unassigned' OR v.person_uuid IS NULL OR (SELECT COUNT(*) FROM recognition_vectors w WHERE w.person_uuid=v.person_uuid AND w.model_version=?1)<{MIN_GROUP})")
     } else {
-        ""
+        String::new()
     };
-    let mut q=c.prepare(&format!("SELECT v.folder_path,v.face_uuid,v.person_uuid,v.vector FROM recognition_vectors v JOIN faces f ON f.source_key=v.source_key JOIN photos p ON p.id=f.photo_id
-        WHERE v.model_version=?1 AND v.user_named=0 AND v.source IN ('unassigned','cluster') AND f.retired=0 AND p.available=1 AND p.excluded=0 {gate} {waiting}
-        ORDER BY CASE WHEN v.source='unassigned' THEN 0 ELSE 1 END,f.id DESC LIMIT ?2")).map_err(err)?;
+    let mut q=c.prepare(&format!("SELECT v.folder_path,v.face_uuid,v.person_uuid,v.vector,f.photo_id,{} FROM recognition_vectors v JOIN faces f ON f.source_key=v.source_key JOIN photos p ON p.id=f.photo_id
+        WHERE v.model_version=?1 AND v.user_named=0 AND v.source IN ('unassigned','cluster') AND f.retired=0 AND p.available=1 AND p.excluded=0 {waiting}
+        ORDER BY CASE WHEN v.source='unassigned' THEN 0 ELSE 1 END,f.id DESC LIMIT ?2", eligible_sql())).map_err(err)?;
     let rows = q
         .query_map(params![version, MAX_UNKNOWN as i64], |r| {
             Ok((
@@ -925,13 +973,15 @@ fn unknowns(state: &AppState, version: &str, gated: bool, regroup: bool) -> Resu
                 r.get::<_, String>(1)?,
                 r.get::<_, Option<String>>(2)?,
                 r.get::<_, Vec<u8>>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, bool>(5)?,
             ))
         })
         .map_err(err)?;
     let mut res = vec![];
     let mut seen = HashSet::new();
     for row in rows {
-        let (folder, uuid, person, blob) = row.map_err(err)?;
+        let (folder, uuid, person, blob, photo, good) = row.map_err(err)?;
         if !seen.insert(uuid.clone()) {
             continue;
         }
@@ -940,7 +990,9 @@ fn unknowns(state: &AppState, version: &str, gated: bool, regroup: bool) -> Resu
                 folder,
                 uuid,
                 person,
+                photo,
                 vector,
+                good,
             });
         }
     }
@@ -952,9 +1004,35 @@ struct Group {
     uuid: String,
     sum: Vec<f32>,
     mean: Vec<f32>,
+    photos: HashSet<i64>,
+    /// Folders already holding this group's faces (empty for a group made in this run).
+    folders: HashSet<String>,
+    members: Vec<Member>,
+}
+/// One face of a group, kept so the final fit check can see every face, saved or new.
+struct Member {
+    folder: String,
+    face: String,
+    vector: Vec<f32>,
+    good: bool,
+    /// The user put it here; never removed automatically.
+    locked: bool,
+    /// Index into this run's candidates, or None for a face already saved in the group.
+    candidate: Option<usize>,
 }
 impl Group {
-    fn add(&mut self, v: &[f32]) {
+    fn new(uuid: String) -> Self {
+        Group { uuid, sum: vec![0.; DIM], mean: vec![], photos: HashSet::new(), folders: HashSet::new(), members: vec![] }
+    }
+    fn join(&mut self, i: usize, face: &Unknown, shape: bool) {
+        self.photos.insert(face.photo);
+        self.members.push(Member { folder: face.folder.clone(), face: face.uuid.clone(), vector: face.vector.clone(), good: face.good, locked: false, candidate: Some(i) });
+        if shape {
+            self.add(&face.vector, face.photo);
+        }
+    }
+    fn add(&mut self, v: &[f32], photo: i64) {
+        self.photos.insert(photo);
         for (a, b) in self.sum.iter_mut().zip(v) {
             *a += b;
         }
@@ -966,30 +1044,39 @@ impl Group {
 fn unnamed_groups(state: &AppState, version: &str) -> Result<Vec<Group>> {
     let guard = state.db_conn.lock().unwrap();
     let c = guard.as_ref().ok_or("Catalog unavailable")?;
-    let mut q = c.prepare(&format!("SELECT v.person_uuid,v.face_uuid,v.vector FROM recognition_vectors v JOIN faces f ON f.source_key=v.source_key JOIN photos p ON p.id=f.photo_id
-        WHERE v.model_version=?1 AND v.user_named=0 AND v.person_uuid IS NOT NULL AND f.retired=0 AND p.available=1 AND p.excluded=0 AND {}",
+    let mut q = c.prepare(&format!("SELECT v.person_uuid,v.face_uuid,v.vector,f.photo_id,v.folder_path,{},v.source FROM recognition_vectors v JOIN faces f ON f.source_key=v.source_key JOIN photos p ON p.id=f.photo_id
+        WHERE v.model_version=?1 AND v.user_named=0 AND v.person_uuid IS NOT NULL AND f.retired=0 AND p.available=1 AND p.excluded=0",
         eligible_sql())).map_err(err)?;
     let rows = q
-        .query_map([version], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?)))
+        .query_map([version], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, Vec<u8>>(2)?, r.get::<_, i64>(3)?, r.get::<_, String>(4)?, r.get::<_, bool>(5)?, r.get::<_, String>(6)?))
+        })
         .map_err(err)?;
-    let mut sums: HashMap<String, (Vec<f32>, usize)> = HashMap::new();
+    let mut groups: HashMap<String, (Group, usize)> = HashMap::new();
     let mut seen = HashSet::new();
     for row in rows {
-        let (person, face, blob) = row.map_err(err)?;
-        if !seen.insert(face) {
+        let (person, face, blob, photo, folder, good, source) = row.map_err(err)?;
+        if !seen.insert(face.clone()) {
             continue;
         }
         let Some(v) = vector(blob) else { continue };
-        let entry = sums.entry(person).or_insert_with(|| (vec![0.; DIM], 0));
-        for (a, b) in entry.0.iter_mut().zip(&v) {
-            *a += b;
-        }
+        let entry = groups.entry(person.clone()).or_insert_with(|| (Group::new(person), 0));
+        // Every face counts toward size and blocks its photo; only good ones shape the average.
+        entry.0.photos.insert(photo);
         entry.1 += 1;
+        if good {
+            entry.0.add(&v, photo);
+        }
+        // shortcut: every saved face's vector stays in memory for the fit check (~2 KB each);
+        // fine to ~100k faces, page by group if libraries grow past that.
+        let locked = !matches!(source.as_str(), "cluster" | "unassigned");
+        entry.0.members.push(Member { folder: folder.clone(), face, vector: v, good, locked, candidate: None });
+        entry.0.folders.insert(folder);
     }
-    Ok(sums
-        .into_iter()
-        .filter(|(_, (_, count))| *count >= 2)
-        .filter_map(|(uuid, (sum, _))| normalized(&sum).ok().map(|mean| Group { uuid, sum, mean }))
+    Ok(groups
+        .into_values()
+        .filter(|(g, count)| *count >= MIN_GROUP && !g.mean.is_empty())
+        .map(|(g, _)| g)
         .collect())
 }
 
@@ -997,13 +1084,47 @@ fn unnamed_groups(state: &AppState, version: &str) -> Result<Vec<Group>> {
 /// Deliberately stricter than splitting: a wrong join mixes two people, a missed one is a merge suggestion.
 const JOIN_SCORE: f32 = 0.6;
 const JOIN_MARGIN: f32 = 0.05;
+/// Stage B: two groups whose average faces are this alike are one person (on the user's library
+/// 2026-12-01, merging at 0.6–0.65 gave the same 36 groups from 86; 0.5 starts joining more).
+const MERGE_SCORE: f32 = 0.6;
+/// Stage C: a face left out of every group (noise, small, blurry, side-on) joins the closest group
+/// when it is this alike and clearly ahead of the runner-up. It never changes the group's average.
+const LEFTOVER_SCORE: f32 = 0.5;
+const LEFTOVER_MARGIN: f32 = 0.08;
+/// Final fit check: a face less alike than this to the rest of its group (the group's average
+/// without it) is taken out. On the user's library 2026-12-01, 0.35 removed exactly the odd faces
+/// a 2-way split flagged (25 of 1317) and none from the 500-face group; 0.4 starts cutting into it.
+const MIN_FIT: f32 = 0.35;
 
-/// Best group for a face, skipping groups the user said this face is not.
-fn best_group(v: &[f32], groups: &[Group], rejected: &HashSet<(String, String)>, face: &str) -> Option<(usize, f32)> {
+/// Members (by index) that don't fit the rest of their group. Locked (user-placed) faces stay.
+fn misfits(members: &[Member]) -> Vec<usize> {
+    let any_good = members.iter().any(|m| m.good);
+    let counted = |m: &Member| m.good || !any_good;
+    let mut sum = vec![0f32; DIM];
+    for m in members.iter().filter(|m| counted(m)) {
+        for (a, b) in sum.iter_mut().zip(&m.vector) {
+            *a += b;
+        }
+    }
+    (0..members.len())
+        .filter(|&k| {
+            let m = &members[k];
+            if m.locked {
+                return false;
+            }
+            let rest: Vec<f32> = if counted(m) { sum.iter().zip(&m.vector).map(|(a, b)| a - b).collect() } else { sum.clone() };
+            normalized(&rest).map(|r| dot(&r, &m.vector) < MIN_FIT).unwrap_or(false)
+        })
+        .collect()
+}
+
+/// Best group for a face, skipping groups the user said this face is not and groups that
+/// already hold a face from the same photo.
+fn best_group(v: &[f32], photo: i64, groups: &[Group], rejected: &HashSet<(String, String)>, face: &str, (min, margin): (f32, f32)) -> Option<(usize, f32)> {
     let mut best: Option<(usize, f32)> = None;
     let mut second = -1.0f32;
     for (i, g) in groups.iter().enumerate() {
-        if rejected.contains(&(face.to_string(), g.uuid.clone())) {
+        if g.photos.contains(&photo) || rejected.contains(&(face.to_string(), g.uuid.clone())) {
             continue;
         }
         let score = dot(v, &g.mean);
@@ -1015,7 +1136,59 @@ fn best_group(v: &[f32], groups: &[Group], rejected: &HashSet<(String, String)>,
             }
         }
     }
-    best.filter(|(_, s)| *s >= JOIN_SCORE && *s - second >= JOIN_MARGIN)
+    best.filter(|(_, s)| *s >= min && *s - second >= margin)
+}
+
+/// Stage B: merges groups whose averages match, most alike first, re-checking the merged averages
+/// (average linkage, so one blurry face can't chain two people). Groups sharing a photo never merge.
+/// Returns each group's surviving index; earlier groups (already saved ones) survive. People the
+/// user hid are never merged, so hiding someone sticks.
+fn merge_groups(groups: &mut [Group], hidden: &HashSet<String>) -> Vec<usize> {
+    let mut root: Vec<usize> = (0..groups.len()).collect();
+    let mut pairs = Vec::new();
+    for i in 0..groups.len() {
+        for j in i + 1..groups.len() {
+            if groups[i].mean.is_empty() || groups[j].mean.is_empty() {
+                continue;
+            }
+            let s = dot(&groups[i].mean, &groups[j].mean);
+            if s >= MERGE_SCORE {
+                pairs.push((s, i, j));
+            }
+        }
+    }
+    pairs.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let find = |root: &[usize], mut i: usize| {
+        while root[i] != i {
+            i = root[i];
+        }
+        i
+    };
+    for (_, i, j) in pairs {
+        let (a, b) = (find(&root, i), find(&root, j));
+        if a == b
+            || hidden.contains(&groups[a].uuid)
+            || hidden.contains(&groups[b].uuid)
+            || dot(&groups[a].mean, &groups[b].mean) < MERGE_SCORE
+            || !groups[a].photos.is_disjoint(&groups[b].photos)
+        {
+            continue;
+        }
+        let (a, b) = (a.min(b), a.max(b));
+        let moved = std::mem::replace(&mut groups[b], Group::new(String::new()));
+        groups[a].photos.extend(moved.photos);
+        groups[a].folders.extend(moved.folders);
+        groups[a].members.extend(moved.members);
+        for (x, y) in groups[a].sum.iter_mut().zip(&moved.sum) {
+            *x += y;
+        }
+        if let Ok(mean) = normalized(&groups[a].sum) {
+            groups[a].mean = mean;
+        }
+        groups[b].uuid = moved.uuid; // kept so the caller can map the old uuid to the survivor
+        root[b] = a;
+    }
+    (0..groups.len()).map(|i| find(&root, i)).collect()
 }
 
 fn classify_pending(app: &tauri::AppHandle, version: &str) -> Result<()> {
@@ -1028,7 +1201,7 @@ fn classify_pending(app: &tauri::AppHandle, version: &str) -> Result<()> {
     // One connection and one transaction per folder: opening a folder DB runs its migrations.
     let mut folders: HashMap<String, rusqlite::Connection> = HashMap::new();
     let mut touched = HashSet::new();
-    for face in unknowns(&state, version, false, false)? {
+    for face in unknowns(&state, version, false)? {
         if state.face_service.cancelled.load(Ordering::Acquire) {
             break;
         }
@@ -1051,7 +1224,10 @@ fn classify_pending(app: &tauri::AppHandle, version: &str) -> Result<()> {
             touched.insert(face.folder.clone());
         }
     }
-    for (_, c) in folders {
+    for (folder, c) in folders {
+        if split_same_photo(&c, None)? > 0 {
+            touched.insert(folder);
+        }
         c.execute_batch("COMMIT").map_err(err)?;
     }
     for folder in touched {
@@ -1075,9 +1251,9 @@ fn cluster_pending(
     let state = app.state::<AppState>();
     let (mut groups, candidates) = {
         let _guard = state.indexer.gate.lock().unwrap();
-        (unnamed_groups(&state, version)?, unknowns(&state, version, true, true)?)
+        (unnamed_groups(&state, version)?, unknowns(&state, version, true)?)
     };
-    if candidates.is_empty() {
+    if candidates.is_empty() && groups.len() < 2 {
         return Ok(());
     }
     let mut rejected: HashSet<(String, String)> = HashSet::new();
@@ -1094,7 +1270,8 @@ fn cluster_pending(
     }
     // face index -> chosen group uuid (None = keep as its own one-face group)
     let mut chosen: Vec<Option<String>> = vec![None; candidates.len()];
-    let mut waiting: Vec<usize> = (0..candidates.len()).collect();
+    // Only good faces join or seed groups here; the rest wait for stage C.
+    let mut waiting: Vec<usize> = (0..candidates.len()).filter(|&i| candidates[i].good).collect();
     let mut grouping_announced = false;
     while !waiting.is_empty() {
         if state.face_service.cancelled.load(Ordering::Acquire) {
@@ -1104,8 +1281,8 @@ fn cluster_pending(
         let mut rest = Vec::with_capacity(waiting.len());
         for i in waiting {
             let face = &candidates[i];
-            if let Some((g, _)) = best_group(&face.vector, &groups, &rejected, &face.uuid) {
-                groups[g].add(&face.vector);
+            if let Some((g, _)) = best_group(&face.vector, face.photo, &groups, &rejected, &face.uuid, (JOIN_SCORE, JOIN_MARGIN)) {
+                groups[g].join(i, face, true);
                 chosen[i] = Some(groups[g].uuid.clone());
             } else {
                 rest.push(i);
@@ -1141,16 +1318,21 @@ fn cluster_pending(
         labels_sorted.sort();
         let mut taken = HashSet::new();
         for label in labels_sorted {
-            let faces = &members[&label];
+            // shortcut: the bundled worker still clusters with min_cluster_size=2; small groups are
+            // dropped here instead. Move MIN_GROUP into face_pipeline.py on the next runtime rebuild.
+            let faces = &one_per_photo(&members[&label], &candidates);
+            if faces.len() < MIN_GROUP {
+                continue;
+            }
             // Reuse one existing one-face identity so its name/rejections carry over; never reuse twice.
             let uuid = faces
                 .iter()
                 .filter_map(|&i| candidates[i].person.clone())
                 .find(|p| taken.insert(p.clone()))
                 .unwrap_or_else(new_uuid);
-            let mut group = Group { uuid: uuid.clone(), sum: vec![0.; DIM], mean: vec![] };
+            let mut group = Group::new(uuid.clone());
             for &i in faces {
-                group.add(&candidates[i].vector);
+                group.join(i, &candidates[i], true);
                 chosen[i] = Some(uuid.clone());
             }
             if !group.mean.is_empty() {
@@ -1159,9 +1341,97 @@ fn cluster_pending(
         }
     }
 
+    // Stage B: merge split groups; `survivor` maps every merged-away uuid to the one that stays.
+    let roots = merge_groups(&mut groups, &state.indexer.hidden_people()?);
+    let mut survivor: HashMap<String, String> = HashMap::new();
+    for (i, &r) in roots.iter().enumerate() {
+        if r != i {
+            survivor.insert(groups[i].uuid.clone(), groups[r].uuid.clone());
+        }
+    }
+    let alive: Vec<usize> = (0..groups.len()).filter(|&i| roots[i] == i && !groups[i].mean.is_empty()).collect();
+    let mut live: Vec<Group> = alive.iter().map(|&i| std::mem::replace(&mut groups[i], Group::new(String::new()))).collect();
+    for c in chosen.iter_mut().flatten() {
+        if let Some(s) = survivor.get(c) {
+            *c = s.clone();
+        }
+    }
+    // Stage C: every face still without a group tries the merged groups once.
+    for (i, face) in candidates.iter().enumerate() {
+        if chosen[i].is_none() {
+            if let Some((g, _)) = best_group(&face.vector, face.photo, &live, &rejected, &face.uuid, (LEFTOVER_SCORE, LEFTOVER_MARGIN)) {
+                live[g].join(i, face, false);
+                chosen[i] = Some(live[g].uuid.clone());
+            }
+        }
+    }
+
+    // Fit check: faces that don't match the rest of their group leave it; a group made in this run
+    // that drops below MIN_GROUP is undone. Saved faces that leave are written below.
+    let mut evicted: Vec<(String, String)> = Vec::new();
+    for g in &live {
+        let out = misfits(&g.members);
+        let dissolve = g.folders.is_empty() && g.members.len() - out.len() < MIN_GROUP;
+        for (k, m) in g.members.iter().enumerate() {
+            if !(out.contains(&k) || dissolve && !m.locked) {
+                continue;
+            }
+            match m.candidate {
+                Some(i) => chosen[i] = None,
+                None => evicted.push((m.folder.clone(), m.face.clone())),
+            }
+        }
+    }
+
     let _guard = state.indexer.gate.lock().unwrap();
     let mut folders: HashMap<String, rusqlite::Connection> = HashMap::new();
     let mut touched = HashSet::new();
+    // Saved groups that were merged away: move their remaining faces to the surviving group.
+    // shortcut: a face the user rejected from the survivor still moves with its group; the
+    // same-photo split below and the user's Reject undo it. Revisit if merges feel wrong.
+    for (old, new) in &survivor {
+        let held: Vec<String> = {
+            let guard = state.db_conn.lock().unwrap();
+            let c = guard.as_ref().ok_or("Catalog unavailable")?;
+            let rows = c
+                .prepare("SELECT DISTINCT folder_path FROM recognition_vectors WHERE person_uuid=?1")
+                .map_err(err)?
+                .query_map([old], |r| r.get(0))
+                .map_err(err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(err)?;
+            rows
+        };
+        for folder in held {
+            if !folders.contains_key(&folder) {
+                let c = indexing::open_folder(Path::new(&folder))?;
+                c.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
+                folders.insert(folder.clone(), c);
+            }
+            let c = &folders[&folder];
+            let name = format!("Person #{}", &new[..new.len().min(6)]);
+            c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0) ON CONFLICT(portable_id) DO NOTHING", params![name, new]).map_err(err)?;
+            let moved = c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1)
+                WHERE retired=0 AND person_id=(SELECT id FROM people WHERE portable_id=?2 AND user_named=0)", params![new, old]).map_err(err)?;
+            if moved > 0 {
+                touched.insert(folder);
+            }
+        }
+    }
+    for (folder, face) in &evicted {
+        if !folders.contains_key(folder) {
+            let c = indexing::open_folder(Path::new(folder))?;
+            c.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
+            folders.insert(folder.clone(), c);
+        }
+        let c = &folders[folder];
+        let person = new_uuid();
+        let name = format!("Person #{}", &person[..person.len().min(6)]);
+        c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0) ON CONFLICT(portable_id) DO NOTHING", params![name, person]).map_err(err)?;
+        if c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1) WHERE portable_id=?2 AND retired=0 AND assignment_source='cluster'", params![person, face]).map_err(err)? > 0 {
+            touched.insert(folder.clone());
+        }
+    }
     for (face, group) in candidates.iter().zip(chosen) {
         if state.face_service.cancelled.load(Ordering::Acquire) {
             break;
@@ -1193,7 +1463,10 @@ fn cluster_pending(
             touched.insert(face.folder.clone());
         }
     }
-    for (_, c) in folders {
+    for (folder, c) in folders {
+        if split_same_photo(&c, None)? > 0 {
+            touched.insert(folder);
+        }
         c.execute_batch("COMMIT").map_err(err)?;
     }
     if touched.is_empty() {
@@ -1218,4 +1491,83 @@ fn new_uuid() -> String {
     let hash = xxhash_rust::xxh3::xxh3_128(&[seed.to_le_bytes().as_slice(), &n.to_le_bytes(), &std::process::id().to_le_bytes()].concat());
     bytes.copy_from_slice(&hash.to_le_bytes());
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_photo_faces_never_share_a_person() {
+        let c = rusqlite::Connection::open_in_memory().unwrap();
+        c.execute_batch(
+            "CREATE TABLE faces(id INTEGER PRIMARY KEY, photo_id INTEGER, person_id INTEGER,
+                retired INTEGER DEFAULT 0, assignment_source TEXT, confidence REAL);
+             INSERT INTO faces(id,photo_id,person_id,assignment_source,confidence) VALUES
+                (1,10,7,'automatic',0.70),(2,10,7,'automatic',0.90),(3,10,7,'automatic',0.80),
+                (4,20,7,'user_confirmed',0.0),(5,20,7,'automatic',0.99),
+                (6,30,7,'cluster',0),(7,30,7,'cluster',0),
+                (8,40,7,'automatic',0.9),(9,40,8,'automatic',0.9);",
+        )
+        .unwrap();
+        assert_eq!(split_same_photo(&c, None).unwrap(), 4);
+        let kept: Vec<i64> = c
+            .prepare("SELECT id FROM faces WHERE person_id IS NOT NULL ORDER BY id")
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        // Best automatic match wins (2); the user's choice beats any score (4); ties keep the
+        // older face (6); different people in one photo are untouched (8, 9).
+        assert_eq!(kept, vec![2, 4, 6, 8, 9]);
+    }
+
+    #[test]
+    fn group_keeps_one_face_per_photo() {
+        let face = |photo, x: f32| {
+            let mut vector = vec![0.; DIM];
+            vector[0] = x;
+            vector[1] = (1. - x * x).sqrt();
+            Unknown { folder: String::new(), uuid: String::new(), person: None, photo, vector, good: true }
+        };
+        // Faces 0 and 1 share photo 1; face 1 sits closer to the group, so face 0 goes.
+        let faces = vec![face(1, 0.2), face(1, 0.95), face(2, 1.0), face(3, 0.9)];
+        assert_eq!(one_per_photo(&[0, 1, 2, 3], &faces), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn merge_groups_joins_alike_and_respects_shared_photos() {
+        let group = |uuid: &str, x: f32, photos: &[i64]| {
+            let mut g = Group::new(uuid.into());
+            let mut v = vec![0.; DIM];
+            v[0] = x;
+            v[1] = (1. - x * x).sqrt();
+            for &p in photos {
+                g.add(&v, p);
+            }
+            g
+        };
+        // a≈b (merge); c looks alike but shares a photo with each (never merges); d is someone else.
+        let mut groups = vec![group("a", 1.0, &[1, 2]), group("b", 0.95, &[3, 4]), group("c", 0.97, &[1, 3]), group("d", 0.0, &[6])];
+        let roots = merge_groups(&mut groups, &HashSet::new());
+        assert_eq!(roots, vec![0, 0, 2, 3]);
+        assert_eq!(groups[0].photos, HashSet::from([1, 2, 3, 4]));
+        assert_eq!(groups[1].uuid, "b");
+        // A hidden person is never merged, however alike.
+        let mut groups = vec![group("a", 1.0, &[1, 2]), group("b", 0.95, &[3, 4])];
+        assert_eq!(merge_groups(&mut groups, &HashSet::from(["b".to_string()])), vec![0, 1]);
+    }
+
+    #[test]
+    fn misfits_finds_the_odd_face_but_keeps_locked_ones() {
+        let member = |axis: usize, locked: bool| {
+            let mut vector = vec![0.; DIM];
+            vector[axis] = 1.;
+            Member { folder: String::new(), face: String::new(), vector, good: true, locked, candidate: None }
+        };
+        // Three alike faces, one stranger (removed) and one stranger the user put there (kept).
+        let group = vec![member(0, false), member(0, false), member(0, false), member(2, false), member(3, true)];
+        assert_eq!(misfits(&group), vec![3]);
+    }
 }

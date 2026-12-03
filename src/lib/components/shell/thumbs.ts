@@ -47,7 +47,8 @@ function pump() {
     pending.delete(key);
     active++;
     inflight.add(key);
-    const special = photo.key_time_ms != null || photo.live_effect === 'long_exposure';
+    // Trashed files sit outside their folder index, which the key-frame/long-exposure renderers read.
+    const special = !photo.trashed_at && (photo.key_time_ms != null || photo.live_effect === 'long_exposure');
     invoke<string>(special ? 'get_display_image' : 'get_thumbnail', { path: photo.path, edge: 400 })
       .then((file) => {
         cache.set(key, convertFileSrc(file));

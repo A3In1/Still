@@ -1,66 +1,100 @@
 /* Shared design tokens ("still" look). Every component uses these variables; no hard-coded colours. */
 :root {
-  --bg: #ffffff;
-  --sidebar-bg: #f7f7f5;
-  --nav-active: #ececE8;
-  --text: #1c1c1a;
-  --muted: #8b8b86;
-  --hairline: #e6e6e2;
-  --search-bg: #f4f4f2;
+  /* Sage: soft green-tinted neutrals, one sage accent. Contrast checked (AA) for text, muted and accent. */
+  --bg: #fbfbf8;
+  --sidebar-bg: #f3f5ef;
+  --nav-active: #e4ebdf;
+  --text: #1d211b;
+  --muted: #687064;
+  --hairline: #e3e7de;
+  --search-bg: #eff2eb;
   --surface: #ffffff;
-  --surface-hover: #f2f2ef;
-  --placeholder: #efefec;
+  --surface-hover: #ebf0e6;
+  --placeholder: #e9ede4;
   --danger: #b3261e;
-  --overlay: rgba(20, 20, 19, 0.45);
+  --overlay: rgba(29, 33, 27, 0.45);
   --viewer-bg: #0d0d0c;
 
-  --font: 'Inter', -apple-system, BlinkMacSystemFont, 'Helvetica Neue', sans-serif;
-  --fs-title: 40px;
-  --fs-year: 26px;
+  /* The Mac's rounded system face (SF Pro Rounded) everywhere: soft and friendly, nothing to download. */
+  --font: ui-rounded, 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Nunito', 'Helvetica Neue', sans-serif;
+  --fs-title: 34px;
+  --fs-year: 30px;
   --fs-day: 15px;
-  --fs-nav: 16px;
+  --fs-nav: 14px;
   --fs-body: 14px;
   --fs-meta: 13px;
-  --fs-label: 11px;
+  --fs-label: 12px;
+  /* Rounded system face (SF Pro Rounded) for titles: friendly, and nothing to download. */
+  --font-round: var(--font);
+  --accent: #4a6d4b;
+  --accent-soft: #e4ebdf;
+  --on-accent: #ffffff;
+  --heart: #e06c75;
+  /* Mascot colours (shell/SleepyCat.svelte). */
+  --cat-fur: #dbe6d4;
+  --cat-ink: #3d4a3b;
+  --cat-ear: #e9b9a8;
+  --shadow-soft: 0 1px 2px rgba(45, 60, 40, 0.06), 0 8px 24px rgba(45, 60, 40, 0.08);
+  --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
-  --sidebar-width: 250px;
-  --gutter: 48px;
-  --photo-gap: 4px;
-  --day-gap: 32px;
-  --radius-control: 6px;
+  --sidebar-width: 220px;
+  --gutter: 32px;
+  --photo-gap: 6px;
+  --day-gap: 24px;
+  --radius-control: 10px;
+  --radius-card: 16px;
+  --radius-photo: 0;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --bg: #141413;
-    --sidebar-bg: #1b1b1a;
-    --nav-active: #262624;
-    --text: #ededea;
-    --muted: #8e8e89;
-    --hairline: #2a2a28;
-    --search-bg: #20201f;
-    --surface: #1b1b1a;
-    --surface-hover: #242422;
-    --placeholder: #232321;
+    --bg: #161616;
+    --sidebar-bg: #1c1c1c;
+    --nav-active: #2a2a2a;
+    --text: #ececec;
+    --muted: #9a9a9a;
+    --hairline: #2b2b2b;
+    --search-bg: #222222;
+    --surface: #1c1c1c;
+    --surface-hover: #262626;
+    --placeholder: #242424;
     --danger: #f2b8b5;
     --overlay: rgba(0, 0, 0, 0.6);
+    /* Dark mode stays neutral charcoal; sage only on icons and selected text. */
+    --accent: #b4cca8;
+    --accent-soft: #2a2a2a;
+    --on-accent: #161616;
+    --heart: #f28b94;
+    --cat-fur: #2a2a2a;
+    --cat-ink: #c9d6c2;
+    --cat-ear: #c98f80;
+    --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
     color-scheme: dark;
   }
 }
 :root[data-theme='dark'] {
-  --bg: #141413;
-  --sidebar-bg: #1b1b1a;
-  --nav-active: #262624;
-  --text: #ededea;
-  --muted: #8e8e89;
-  --hairline: #2a2a28;
-  --search-bg: #20201f;
-  --surface: #1b1b1a;
-  --surface-hover: #242422;
-  --placeholder: #232321;
+  --bg: #161616;
+  --sidebar-bg: #1c1c1c;
+  --nav-active: #2a2a2a;
+  --text: #ececec;
+  --muted: #9a9a9a;
+  --hairline: #2b2b2b;
+  --search-bg: #222222;
+  --surface: #1c1c1c;
+  --surface-hover: #262626;
+  --placeholder: #242424;
   --danger: #f2b8b5;
   --overlay: rgba(0, 0, 0, 0.6);
+  /* Dark mode stays neutral charcoal; sage only on icons and selected text. */
+  --accent: #b4cca8;
+  --accent-soft: #2a2a2a;
+  --on-accent: #161616;
+  --heart: #f28b94;
+  --cat-fur: #2a2a2a;
+  --cat-ink: #c9d6c2;
+  --cat-ear: #c98f80;
+  --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
   color-scheme: dark;
 }
 
@@ -70,4 +104,12 @@ html, body {
   color: var(--text);
   font-family: var(--font);
   -webkit-font-smoothing: antialiased;
+}
+
+::selection { background: var(--accent-soft); }
+
+/* Shared motion: a springy pop for toggles (favourite, select). */
+@keyframes pop { 0% { transform: scale(0.6); } 60% { transform: scale(1.18); } 100% { transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; }
 }

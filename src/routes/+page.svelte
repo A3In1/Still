@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { gridSize, setGridSize } from '$lib/gridSize';
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
@@ -7,6 +8,10 @@
   import PhotoGrid from '$lib/components/PhotoGrid.svelte';
   import PeopleView from '$lib/components/PeopleView.svelte';
   import SettingsView from '$lib/components/SettingsView.svelte';
+  import CollectionView from '$lib/components/CollectionView.svelte';
+  import DuplicatesView from '$lib/components/DuplicatesView.svelte';
+  import FoldersView from '$lib/components/FoldersView.svelte';
+  import Toast from '$lib/components/shell/Toast.svelte';
   import TopBar from '$lib/components/shell/TopBar.svelte';
   import PageHeader from '$lib/components/shell/PageHeader.svelte';
   import ZoomView from '$lib/components/shell/ZoomView.svelte';
@@ -20,15 +25,12 @@
   import { formatCount } from '$lib/utils';
   import type { Photo, PhotoCursor, PhotosTab, JumpTarget, TimelineDay } from '$lib/types';
 
-  type ViewMode = 'photos' | 'people' | 'settings';
+  type ViewMode = 'photos' | 'people' | 'settings' | 'favorites' | 'archive' | 'trash' | 'duplicates' | 'folders';
   const PAGE_SIZE = 500;
-  const ROW_HEIGHTS = [140, 200, 280];
 
   let viewMode: ViewMode = 'photos';
   let photosTab: PhotosTab = 'all';
   let sortOldest = false;
-  let density = 1;
-  try { const saved = localStorage.getItem('gridDensity'); if (saved === '0' || saved === '1' || saved === '2') density = Number(saved); } catch {}
 
   let isFirstRun = false;
   let ready = false;
@@ -187,10 +189,8 @@
     viewMode = 'people';
   }
 
-  function setDensity(d: number) {
-    density = Math.max(0, Math.min(2, d));
-    try { localStorage.setItem('gridDensity', String(density)); } catch {}
-  }
+  const setDensity = setGridSize;
+  $: density = $gridSize;
 
   function onKeydown(e: KeyboardEvent) {
     const target = e.target as HTMLElement | null;
@@ -299,8 +299,8 @@
                 photos={searchResults}
                 hasMore={searchHasMore}
                 loadMore={loadMoreSearch}
-                rowHeight={ROW_HEIGHTS[density]}
                 showScrubber={false}
+                view="search"
                 emptyTitle={searchLoading ? 'Searching…' : 'No results'}
                 emptyText={searchLoading ? '' : 'Try a place, a date like “May 2024”, a folder or a file name.'}
               >
@@ -324,7 +324,6 @@
               summary={$timelineSummary}
               hasMore={!sortOldest && hasMore}
               loadMore={sortOldest ? null : loadMoreTimeline}
-              rowHeight={ROW_HEIGHTS[density]}
               {sortOldest}
               scrollMemory={timelineScroll}
               emptyTitle={loadingAll ? 'Loading your whole library…' : ready ? 'No photos yet' : ''}
@@ -362,6 +361,12 @@
           {/if}
         {:else if viewMode === 'people'}
           {#key peopleKey}<PeopleView {initialPersonId} />{/key}
+        {:else if viewMode === 'favorites' || viewMode === 'archive' || viewMode === 'trash'}
+          {#key viewMode}<CollectionView view={viewMode} />{/key}
+        {:else if viewMode === 'duplicates'}
+          <DuplicatesView />
+        {:else if viewMode === 'folders'}
+          <FoldersView />
         {:else if viewMode === 'settings'}
           <SettingsView />
         {/if}
@@ -369,6 +374,8 @@
     </div>
   </div>
 {/if}
+
+<Toast />
 
 <CommandPalette
   bind:open={paletteOpen}

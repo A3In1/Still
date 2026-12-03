@@ -2,11 +2,17 @@
   import { onDestroy } from 'svelte';
   import { fade, fly, scale } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
-  import { invoke, convertFileSrc } from '@tauri-apps/api/core';
+  import { convertFileSrc } from '@tauri-apps/api/core';
   import LiveViewer from './viewers/LiveViewer.svelte';
   import AnimatedViewer from './viewers/AnimatedViewer.svelte';
   import VideoViewer from './viewers/VideoViewer.svelte';
+  import PanoramaViewer from './viewers/PanoramaViewer.svelte';
+  import Slideshow from './Slideshow.svelte';
   import InfoPanel from './InfoPanel.svelte';
+  import StackStrip from './StackStrip.svelte';
+  import PhotoEditor from './PhotoEditor.svelte';
+  import ExportDialog from './ExportDialog.svelte';
+  import { setFlag, moveToTrash, restoreFromTrash, deletePermanently, canEdit } from '../actions';
   import type { Photo } from '../types';
 
   export let photo: Photo;
@@ -18,11 +24,16 @@
   export let onNext: () => void;
   export let onDelete: (photo: Photo) => void;
   export let onUpdated: (photo: Photo) => void;
+  /** The file changed on disk (edited in place); the host should reload the shown image. */
+  export let onEdited: () => void = () => {};
 
   let showInfo = false;
+  let slideshow = false;
+  let editing = false;
+  let exporting = false;
+  $: editable = canEdit(photo);
   const reducedMotion = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
   const motion = (ms: number) => (reducedMotion ? 0 : ms);
-  let showDeleteConfirm = false;
   let showControls = true;
   let controlsTimeout: ReturnType<typeof setTimeout>;
 
@@ -52,7 +63,10 @@
   // Clicks on these stay in the viewer; anything else (the dark backdrop) closes it.
   const INSIDE = 'img,video,button,select,input,textarea,label,.info-wrapper,.controls-top,.nav-btn,.toolbar,.strip,.controls,.menu,[role="status"]';
 
-  $: isLive = photo.media_subtype === 'live' || photo.media_subtype === 'motion_embedded';
+  /** In the Trash: view only; Restore and Delete replace Favorite and Trash. */
+  $: trashed = !!photo.trashed_at;
+  // A trashed Live Photo's motion half is looked up by folder index, which .data/trash is not; show the still.
+  $: isLive = !trashed && (photo.media_subtype === 'live' || photo.media_subtype === 'motion_embedded');
   $: isAnimated = photo.media_subtype === 'animated';
   $: photo.id, resetTransform();
   $: sharpSrc = targetZoom > 1.5 && photo.key_time_ms == null && photo.live_effect !== 'long_exposure' && typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? convertFileSrc(photo.path) : mediaSrc;
@@ -180,7 +194,6 @@
     if (wasDrag) return;
     const target = downTarget ?? (e.target as HTMLElement);
     downTarget = null;
-    if (target.closest('.delete-dialog')) { if (!target.closest('.dialog-box')) showDeleteConfirm = false; return; }
     if (target.closest(INSIDE)) return;
     onClose();
   }
@@ -191,24 +204,32 @@
     controlsTimeout = setTimeout(() => { showControls = false; }, 3000);
   }
 
-  async function confirmDelete(fromDisk: boolean) {
-    try {
-      await invoke('delete_photo', { path: photo.path, deleteFromDisk: fromDisk });
-      onDelete(photo);
-    } catch (e) {
-      console.error('Delete failed:', e);
-    }
-    showDeleteConfirm = false;
+  async function toggleFavorite() {
+    const favorite = photo.favorite ? 0 : 1;
+    if (await setFlag([photo.id], 'favorite', !!favorite)) { photo = { ...photo, favorite }; onUpdated(photo); }
+  }
+
+  async function trashCurrent() {
+    const current = photo;
+    if (trashed ? await deletePermanently([current.id]) : await moveToTrash([current.id])) onDelete(current);
+  }
+  async function restoreCurrent() {
+    const current = photo;
+    if (await restoreFromTrash([current.id])) onDelete(current);
   }
 </script>
 
 <svelte:window
   on:keydown={(e) => {
-    if ((e.target as HTMLElement).closest?.('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
-    if (e.key === 'Escape') { if (showDeleteConfirm) { showDeleteConfirm = false; } else if (showInfo) { showInfo = false; } else { onClose(); } }
+    if (slideshow || editing || exporting || (e.target as HTMLElement).closest?.('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === 'Escape') { if (showInfo) { showInfo = false; } else { onClose(); } }
     else if (e.key === 'ArrowRight') { e.preventDefault(); onNext(); }
     else if (e.key === 'ArrowLeft') { e.preventDefault(); onPrev(); }
     else if (e.key === 'i' || e.key === 'I') showInfo = !showInfo;
+    else if ((e.key === 'f' || e.key === 'F') && !trashed) void toggleFavorite();
+    else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); void trashCurrent(); }
+    else if (e.key === 's' || e.key === 'S') slideshow = true;
+    else if ((e.key === 'e' || e.key === 'E') && editable) editing = true;
     else if (e.key === '+' || e.key === '=') { e.preventDefault(); zoomAt(targetZoom * 1.5); }
     else if (e.key === '-') { e.preventDefault(); zoomAt(targetZoom / 1.5); }
     else if (e.key === '0') { e.preventDefault(); zoomAt(1); }
@@ -228,12 +249,33 @@
     </button>
     <div class="ctrl-counter">{index + 1} / {total}</div>
     <div class="ctrl-right">
+      {#if editable}
+        <button class="ctrl-btn" on:click={() => editing = true} disabled={!mediaSrc} title="Edit (E)" aria-label="Edit">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.2" fill="var(--viewer-bg)"/><circle cx="15" cy="17" r="2.2" fill="var(--viewer-bg)"/></svg>
+        </button>
+      {/if}
+      <button class="ctrl-btn" on:click={() => exporting = true} title="Export" aria-label="Export">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><polyline points="7 8 12 3 17 8"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
+      </button>
+      <button class="ctrl-btn" on:click={() => slideshow = true} title="Slideshow (S)" aria-label="Slideshow">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 5v14l11-7z"/></svg>
+      </button>
       <button class="ctrl-btn" class:active={showInfo} on:click={() => showInfo = !showInfo} title="Info (I)" aria-label="Info" aria-pressed={showInfo}>
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
       </button>
-      <button class="ctrl-btn danger" on:click={() => showDeleteConfirm = true} title="Delete" aria-label="Delete">
+      {#if trashed}
+      <button class="ctrl-btn text-btn" on:click={restoreCurrent} title="Restore from Trash">Restore</button>
+      <button class="ctrl-btn danger" on:click={trashCurrent} title="Delete permanently (⌫)" aria-label="Delete permanently">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
       </button>
+      {:else}
+      <button class="ctrl-btn" class:active={!!photo.favorite} on:click={toggleFavorite} title={photo.favorite ? 'Unfavorite (F)' : 'Favorite (F)'} aria-label="Favorite" aria-pressed={!!photo.favorite}>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill={photo.favorite ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>
+      </button>
+      <button class="ctrl-btn danger" on:click={trashCurrent} title="Move to Trash (⌫)" aria-label="Move to Trash">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
+      </button>
+      {/if}
     </div>
   </div>
 
@@ -258,7 +300,9 @@
     on:dblclick={handleDoubleClick}
     style="touch-action: none;"
   >
-    {#if !mediaSrc}
+    {#if slideshow}
+      <!-- Unmounted so videos and viewer key handlers stay quiet under the slideshow. -->
+    {:else if !mediaSrc}
       <div class="loading-spinner">
         <div class="spinner"></div>
       </div>
@@ -271,6 +315,8 @@
       </div>
     {:else if isVideo}
       {#key photo.path}<VideoViewer src={mediaSrc} />{/key}
+    {:else if photo.projection === 'equirectangular'}
+      {#key photo.path}<PanoramaViewer {photo} src={mediaSrc} />{/key}
     {:else}
       <img
         src={sharpSrc}
@@ -290,6 +336,11 @@
     </button>
   {/if}
 
+  {#if photo.stack_id && !slideshow}
+    <!-- Members are viewed in place; the grid keeps showing the cover. -->
+    <StackStrip {photo} onPick={(m, src) => { photo = m; mediaSrc = src; }} />
+  {/if}
+
   <!-- Info Panel -->
   {#if showInfo}
     <!-- svelte-ignore a11y-no-static-element-interactions -->
@@ -299,21 +350,18 @@
     </div>
   {/if}
 
-  <!-- Delete confirm dialog -->
-  {#if showDeleteConfirm}
-    <div class="delete-dialog" transition:fade={{ duration: motion(120) }}>
-      <div class="dialog-box" on:click|stopPropagation>
-        <h3>{isLive ? 'Delete Live Photo (photo + video)?' : 'Delete photo?'}</h3>
-        <p>{isLive ? 'Both components will be removed together.' : 'Choose how to remove this photo.'}</p>
-        <div class="dialog-actions">
-          <button class="btn-cancel" on:click={() => showDeleteConfirm = false}>Cancel</button>
-          <button class="btn-remove-library" on:click={() => confirmDelete(false)}>Remove from library</button>
-          <button class="btn-delete-disk" on:click={() => confirmDelete(true)}>Delete from disk</button>
-        </div>
-      </div>
-    </div>
-  {/if}
 </div>
+
+{#if editing}
+  <PhotoEditor {photo} src={mediaSrc} onClose={() => (editing = false)} onSaved={() => { editing = false; onEdited(); }} />
+{/if}
+{#if exporting}
+  <ExportDialog photos={[photo]} onClose={() => (exporting = false)} />
+{/if}
+
+{#if slideshow}
+  <Slideshow {photo} hasNext={index < total - 1} {onNext} {onPrev} onExit={() => slideshow = false} />
+{/if}
 
 <style>
   /* The viewer is always near-black, whatever the app theme; its chrome is light-on-dark. */
@@ -360,6 +408,7 @@
     flex-shrink: 0;
   }
   .ctrl-btn:hover { background: rgba(255, 255, 255, 0.1); }
+  .ctrl-btn.text-btn { width: auto; padding: 0 12px; font: inherit; font-size: var(--fs-body); font-weight: 500; }
   .ctrl-btn.active { background: rgba(255, 255, 255, 0.16); }
   .ctrl-btn.danger:hover { background: rgba(255, 255, 255, 0.1); color: var(--danger); }
   .ctrl-btn:focus-visible, .nav-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.8); outline-offset: 2px; }
@@ -424,38 +473,4 @@
 
   .info-wrapper { position: absolute; right: 0; top: 0; bottom: 0; z-index: 10; display: flex; }
 
-  .delete-dialog {
-    position: absolute;
-    inset: 0;
-    background: var(--overlay);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    z-index: 20;
-  }
-  .dialog-box {
-    background: var(--surface);
-    color: var(--text);
-    border: 1px solid var(--hairline);
-    border-radius: 10px;
-    padding: 24px 28px;
-    max-width: 420px;
-    width: 90%;
-  }
-  .dialog-box h3 { margin: 0 0 8px; font-size: var(--fs-day); font-weight: 600; }
-  .dialog-box p { margin: 0 0 20px; font-size: var(--fs-body); color: var(--muted); }
-  .dialog-actions { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-  .dialog-actions button {
-    font: inherit;
-    font-size: var(--fs-body);
-    border-radius: var(--radius-control);
-    padding: 8px 14px;
-    cursor: pointer;
-    border: 1px solid var(--hairline);
-    background: var(--bg);
-    color: var(--text);
-  }
-  .dialog-actions button:hover { background: var(--surface-hover); }
-  .dialog-actions .btn-delete-disk { color: var(--danger); font-weight: 500; }
-  .dialog-actions button:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 </style>

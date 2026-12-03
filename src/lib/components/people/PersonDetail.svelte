@@ -1,8 +1,13 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { tick, onMount } from 'svelte';
+  import { invoke } from '@tauri-apps/api/core';
+  import { listen } from '@tauri-apps/api/event';
+  import PhotoGrid from '../PhotoGrid.svelte';
+  import type { Photo } from '../../types';
   import LazyPreview from '../LazyPreview.svelte';
   import Menu from './Menu.svelte';
   import FaceViewer from './FaceViewer.svelte';
+  import SplitView from './SplitView.svelte';
   import { batchReview, loadPersonFaces, plural, shortDate, type MenuItem, type PersonCard, type PersonFace } from '../../peopleTypes';
 
   export let person: PersonCard;
@@ -18,17 +23,39 @@
   /** Faces were removed from this person (optimistic count update + refresh). */
   export let onRemoved: (photoIds: number[]) => void = () => {};
   export let onError: (message: string) => void = () => {};
+  /** Some faces became a new person (split); the page reloads people. */
+  export let onSplit: () => void = () => {};
 
   let faces: PersonFace[] = [];
+  /** The Photos tab: full photo records, so it uses the app's grid and viewer (info, edit, export…). */
+  let photoRecords: Photo[] = [];
   let loading = true;
   let mode: 'photos' | 'faces' = 'photos';
   let shown = 240;
   let selected = new Set<number>();
   let opened: PersonFace | null = null;
+  let grid: PhotoGrid;
+  let backToFaces = false;
+  /** Double-click on a face: the full viewer on its photo, then back to Faces when it closes. */
+  async function openFace(face: PersonFace) {
+    mode = 'photos';
+    backToFaces = true;
+    await tick();
+    // Not in the grid (e.g. still loading): the plain viewer, which also seeks to a video's frame.
+    if (!grid?.openPhoto(face.photo_id)) { mode = 'faces'; backToFaces = false; opened = face; }
+  }
   let editing = false;
   let draft = '';
   let nameInput: HTMLInputElement;
   let removing = false;
+  let splitting = false;
+  async function moveSelectedToNew() {
+    if (!selected.size || removing) return;
+    removing = true;
+    try { await invoke('split_person', { faceIds: [...selected] }); selected = new Set(); onSplit(); }
+    catch (e) { onError(String(e)); }
+    finally { removing = false; }
+  }
 
   let loadedFor = -1;
   let loadedVersion = -1;
@@ -36,9 +63,10 @@
   async function load(id: number, reset: boolean) {
     loadedFor = id; loadedVersion = version;
     if (reset) {
-      faces = []; loading = true; selected = new Set(); shown = 240; mode = 'photos'; editing = false;
+      faces = []; photoRecords = []; loading = true; selected = new Set(); shown = 240; mode = 'photos'; editing = false;
       if (editOnOpen) void startEdit();
     }
+    void loadPhotos(id);
     try {
       const result = await loadPersonFaces(id);
       if (loadedFor !== id) return;
@@ -49,12 +77,25 @@
     finally { if (loadedFor === id) loading = false; }
   }
 
-  // One tile per photo in Photos mode.
-  $: photos = (() => {
-    const seen = new Set<number>();
-    return faces.filter(f => !seen.has(f.photo_id) && (seen.add(f.photo_id), true));
-  })();
-  $: list = mode === 'photos' ? photos : faces;
+  // shortcut: loads up to 10k photos at once; page it like CollectionView if one person gets more.
+  async function loadPhotos(id: number) {
+    try {
+      const result = await invoke<Photo[]>('get_collection', { view: 'person', personId: id, offset: 0, limit: 10000 });
+      if (loadedFor === id) photoRecords = result;
+    } catch (e) { onError(String(e)); }
+  }
+  // Edits, favorites and trash from the viewer change the index; show the result.
+  onMount(() => {
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let unlisten: (() => void) | undefined;
+    listen('index_updated', () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => { if (!disposed) void loadPhotos(loadedFor); }, 300);
+    }).then((un) => { if (disposed) un(); else unlisten = un; }).catch(() => {});
+    return () => { disposed = true; clearTimeout(timer); unlisten?.(); };
+  });
+  $: list = faces;
   $: latest = shortDate(person.latest_taken_at);
 
   async function startEdit() {
@@ -92,14 +133,16 @@
   $: menuItems = [
     { label: 'Rename', action: startEdit },
     { label: 'Merge with…', action: onMerge },
+    { label: 'Split into two people…', action: () => { if (faces.length > 1) splitting = true; else onError('This person has only one face.'); } },
     { label: 'Review uncertain faces', action: onReview },
     { label: 'Hide from People', action: onHide }
   ] satisfies MenuItem[];
 </script>
 
+{#if splitting}<SplitView {person} {faces} {onError} onClose={() => (splitting = false)} onDone={() => { splitting = false; onSplit(); }} />{/if}
 {#if opened}<FaceViewer face={opened} onClose={() => opened = null} {onError} />{/if}
 
-<div class="detail">
+{#snippet top()}
   <button class="back" on:click={onBack}>
     <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 18l-6-6 6-6" /></svg>
     People
@@ -129,6 +172,7 @@
         {#if selected.size}
           <span class="count">{selected.size} selected</span>
           <button class="link" on:click={() => selected = new Set()}>Clear</button>
+          <button class="link" on:click={moveSelectedToNew} disabled={removing}>Move to a new person</button>
           <button class="danger" on:click={removeSelected} disabled={removing}>Not {person.name}</button>
         {:else}
           <span class="count">Select faces that aren’t {person.name}</span>
@@ -138,25 +182,32 @@
     {/if}
   </div>
 
+{/snippet}
+
+{#if mode === 'photos' && !loading}
+  <div class="detail-grid">
+    <PhotoGrid bind:this={grid} photos={photoRecords} view="person" showScrubber={false}
+      onViewerClose={() => { if (backToFaces) { backToFaces = false; mode = 'faces'; } }}
+      emptyTitle={`No photos of ${person.name} right now`} emptyText="">
+      <svelte:fragment slot="header"><div class="detail top">{@render top()}</div></svelte:fragment>
+    </PhotoGrid>
+  </div>
+{:else}
+<div class="detail">
+{@render top()}
   {#if loading}
     <div class="grid">{#each Array(12) as _}<div class="tile skeleton"></div>{/each}</div>
   {:else if list.length === 0}
     <p class="empty">No photos of {person.name} right now.</p>
   {:else}
-    <div class="grid" class:faces={mode === 'faces'}>
+    <div class="grid faces">
       {#each list.slice(0, shown) as face (mode + face.id)}
-        {#if mode === 'photos'}
-          <button class="tile" title="Open photo" on:click={() => opened = face}>
-            <LazyPreview path={face.photo_path} revision={face.source_revision} alt="" />
-          </button>
-        {:else}
-          <button class="tile" class:selected={selected.has(face.id)} aria-pressed={selected.has(face.id)} on:click={() => toggle(face.id)} on:dblclick={() => opened = face}>
+          <button class="tile" class:selected={selected.has(face.id)} aria-pressed={selected.has(face.id)} on:click={() => toggle(face.id)} on:dblclick={() => openFace(face)}>
             <LazyPreview path={face.photo_path} bbox={face.bbox} revision={face.source_revision} frameMs={face.frame_ms} frameSource={face.frame_source} saved={face.thumbnail_b64} alt="Face" />
             <span class="check" aria-hidden="true">
               {#if selected.has(face.id)}<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17l9-10" /></svg>{/if}
             </span>
           </button>
-        {/if}
       {/each}
     </div>
     {#if list.length > shown}
@@ -164,9 +215,13 @@
     {/if}
   {/if}
 </div>
+{/if}
 
 <style>
   .detail { padding: 32px var(--gutter) 64px; }
+  /* Photos tab: the shared grid scrolls itself, so this fills the People pane. */
+  .detail-grid { height: 100%; display: flex; flex-direction: column; }
+  .detail.top { padding: 32px 0 0; }
   .back { display: inline-flex; align-items: center; gap: 4px; padding: 4px 0; margin-bottom: 20px; background: none; border: 0; font: inherit; font-size: var(--fs-body); color: var(--muted); cursor: pointer; }
   .back:hover { color: var(--text); }
   header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }

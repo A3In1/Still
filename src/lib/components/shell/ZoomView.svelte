@@ -137,6 +137,8 @@
   .card:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; }
   .card:hover .cell { filter: brightness(0.94); }
 
+  .mosaic, .year-grid { border-radius: var(--radius-photo); overflow: hidden; transition: transform 0.3s var(--spring), box-shadow 0.3s; }
+  .card:hover .mosaic, .card:hover .year-grid { transform: translateY(-3px); box-shadow: var(--shadow-soft); }
   .mosaic { display: grid; gap: var(--photo-gap); aspect-ratio: 4 / 3; grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; }
   .mosaic .cell:first-child { grid-row: span 2; }
   .mosaic.n0, .mosaic.n1 { grid-template-columns: 1fr; grid-template-rows: 1fr; }

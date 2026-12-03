@@ -61,8 +61,9 @@ fn run(app: &tauri::AppHandle) -> Result<bool, String> {
                 return Ok(worked);
             };
             // Rows using display derivatives (key frame / long exposure) keep their NULL hash.
-            let mut stmt = conn.prepare("SELECT id,path,fs_mtime_ns FROM photos WHERE thumbhash IS NULL AND available=1 AND excluded=0
-                AND COALESCE(pair_role,'')<>'motion' AND media_type IN ('photo','video') AND key_time_ms IS NULL AND live_effect<>'long_exposure'
+            // dhash rides on the same thumbnail, so libraries indexed before duplicates get it here too.
+            let mut stmt = conn.prepare("SELECT id,path,fs_mtime_ns FROM photos WHERE (thumbhash IS NULL OR dhash IS NULL OR sharpness IS NULL) AND available=1 AND excluded=0
+                AND COALESCE(pair_role,'')<>'motion' AND COALESCE(stack_role,'cover')='cover' AND media_type IN ('photo','video') AND key_time_ms IS NULL AND live_effect<>'long_exposure'
                 ORDER BY COALESCE(taken_at,mtime) DESC,id DESC LIMIT ?1").map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([(BATCH + failed.len()) as i64], |r| {
@@ -79,16 +80,19 @@ fn run(app: &tauri::AppHandle) -> Result<bool, String> {
         if rows.is_empty() {
             return Ok(worked);
         }
-        let hashes: Vec<(&Row, Option<String>)> = POOL.install(|| {
+        type Measured = (String, Option<(i64, f64, f64)>);
+        let hashes: Vec<(&Row, Option<Measured>)> = POOL.install(|| {
             rows.par_iter()
                 .map(|row| {
                     let _permit = state.thumbnail_gate.acquire();
                     let hash = scanner::thumbnail(Path::new(&row.1), &dir).and_then(|thumb| {
-                        thumb.thumbhash.or_else(|| {
-                            image::open(&thumb.path)
-                                .ok()
-                                .map(|image| scanner::thumbhash(&image))
-                        })
+                        let image = image::open(&thumb.path).ok();
+                        let thumbhash = thumb.thumbhash.or_else(|| image.as_ref().map(scanner::thumbhash))?;
+                        let derived = image.map(|i| {
+                            let (sharpness, brightness) = crate::quality::measure(&i);
+                            (crate::duplicates::dhash(&i) as i64, sharpness, brightness)
+                        });
+                        Some((thumbhash, derived))
                     });
                     (row, hash)
                 })
@@ -102,10 +106,14 @@ fn run(app: &tauri::AppHandle) -> Result<bool, String> {
         for (row, hash) in hashes {
             match hash {
                 // The revision guard drops hashes computed for a file that changed meanwhile.
-                Some(hash) => {
+                Some((hash, derived)) => {
+                    let (dhash, sharpness, brightness) = match derived {
+                        Some((d, s, b)) => (Some(d), Some(s), Some(b)),
+                        None => (None, None, None),
+                    };
                     tx.execute(
-                        "UPDATE photos SET thumbhash=?1 WHERE id=?2 AND fs_mtime_ns IS ?3",
-                        rusqlite::params![hash, row.0, row.2],
+                        "UPDATE photos SET thumbhash=?1,dhash=?4,sharpness=?5,brightness=?6 WHERE id=?2 AND fs_mtime_ns IS ?3",
+                        rusqlite::params![hash, row.0, row.2, dhash, sharpness, brightness],
                     )
                     .map_err(|e| e.to_string())?;
                     worked = true;

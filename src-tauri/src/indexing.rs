@@ -8,9 +8,11 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub const PARSER_VERSION: i64 = 3;
+// 4: re-parse once so existing files get photos.projection (360° detection).
+pub const PARSER_VERSION: i64 = 4;
 /// Bump when project() copies new columns; every folder is then projected in full once.
-const PROJECTION: i64 = 2;
+// 5: stack_id/stack_role (stacks.rs).
+const PROJECTION: i64 = 5;
 
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -36,6 +38,10 @@ pub struct ScanReport {
 pub fn open_folder(dir: &Path) -> Result<Connection> {
     if !dir.is_dir() {
         return Err(format!("Folder offline: {}", dir.display()));
+    }
+    // Trashed files live in <folder>/.data/trash; their directory must never grow its own index.
+    if dir.components().any(|c| c.as_os_str() == ".data") {
+        return Err(format!("Not a library folder: {}", dir.display()));
     }
     let data = dir.join(".data");
     if data.is_symlink() {
@@ -274,8 +280,21 @@ impl Indexer {
         settings.execute_batch("CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS pending_names(person_uuid TEXT PRIMARY KEY, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS pending_faces(face_uuid TEXT PRIMARY KEY, folder TEXT NOT NULL,
-                person_uuid TEXT NOT NULL, name TEXT NOT NULL, rejected INTEGER NOT NULL);") .map_err(err)?;
+                person_uuid TEXT NOT NULL, name TEXT NOT NULL, rejected INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS hidden_people(person_uuid TEXT PRIMARY KEY);") .map_err(err)?;
         Ok(this)
+    }
+    /// People the user hid from People, by portable id (stable across regrouping, unlike catalog ids).
+    pub fn hidden_people(&self) -> Result<std::collections::HashSet<String>> {
+        let c = self.settings()?;
+        let mut q = c.prepare("SELECT person_uuid FROM hidden_people").map_err(err)?;
+        let rows = q.query_map([], |r| r.get(0)).map_err(err)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(err)
+    }
+    pub fn set_person_hidden(&self, person_uuid: &str, hidden: bool) -> Result<()> {
+        let sql = if hidden { "INSERT OR IGNORE INTO hidden_people VALUES(?1)" } else { "DELETE FROM hidden_people WHERE person_uuid=?1" };
+        self.settings()?.execute(sql, [person_uuid]).map_err(err)?;
+        Ok(())
     }
     fn settings(&self) -> Result<Connection> {
         let c = Connection::open(self.data_dir.join("settings.db")).map_err(err)?;
@@ -409,9 +428,13 @@ impl Indexer {
                 media_type=excluded.media_type,duration=excluded.duration,portable_id=excluded.portable_id,
                 folder_path=excluded.folder_path,available=excluded.available,excluded=excluded.excluded,fs_mtime_ns=excluded.fs_mtime_ns,
                 thumb_path=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.thumb_path ELSE NULL END,
-                thumbhash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.thumbhash ELSE NULL END", changed("lp")), [folder]).map_err(err)?;
-            tx.execute(&format!("UPDATE photos SET (media_format,media_subtype,pair_role,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr)=
-                (lp.media_format,lp.media_subtype,lp.pair_role,lp.content_id,lp.still_time_ms,lp.motion_offset,lp.motion_length,lp.frame_count,lp.anim_duration_ms,lp.live_effect,lp.key_time_ms,lp.color_profile,lp.hdr)
+                thumbhash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.thumbhash ELSE NULL END,
+                dhash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.dhash ELSE NULL END,
+                sharpness=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.sharpness ELSE NULL END,
+                brightness=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.brightness ELSE NULL END,
+                content_hash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.content_hash ELSE NULL END", changed("lp")), [folder]).map_err(err)?;
+            tx.execute(&format!("UPDATE photos SET (media_format,media_subtype,pair_role,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,projection,favorite,archived,trashed_at,stack_id,stack_role)=
+                (lp.media_format,lp.media_subtype,lp.pair_role,lp.content_id,lp.still_time_ms,lp.motion_offset,lp.motion_length,lp.frame_count,lp.anim_duration_ms,lp.live_effect,lp.key_time_ms,lp.color_profile,lp.hdr,lp.projection,lp.favorite,lp.archived,lp.trashed_at,lp.stack_id,lp.stack_role)
                 FROM folder.photos lp WHERE lp.portable_id=photos.portable_id AND photos.folder_path=?1 AND {}", changed("lp")), [folder]).map_err(err)?;
             // A partner's rename changes its catalog row, so either side changing re-resolves the pair.
             let pair_rows = match since {
@@ -731,8 +754,8 @@ impl Indexer {
                 c.execute("UPDATE photos SET media_subtype=CASE WHEN pair_role='still' THEN 'live' ELSE ?2 END,content_id=?3,frame_count=?4,anim_duration_ms=?5,motion_offset=?6,motion_length=?7,still_time_ms=?8,color_profile=?9 WHERE path=?1",
                 params![name,rich.media_subtype,rich.content_id,rich.frame_count,rich.anim_duration_ms,rich.motion_offset,rich.motion_length,rich.still_time_ms,rich.color_profile]).map_err(err)?;
                 c.execute(
-                    "UPDATE photos SET media_format=?1,hdr=?3 WHERE path=?2",
-                    params![format, name, rich.hdr.unwrap_or(false)],
+                    "UPDATE photos SET media_format=?1,hdr=?3,projection=?4 WHERE path=?2",
+                    params![format, name, rich.hdr.unwrap_or(false), rich.projection],
                 )
                 .map_err(err)?;
                 if record.media_type == "video" {
@@ -760,6 +783,7 @@ impl Indexer {
                     (SELECT photo_id FROM seen)",[]).map_err(err)?;
                 }
                 crate::media::metadata::pair(c)?;
+                crate::stacks::regroup(c, dir)?;
                 if let Some(catalog) = catalog.lock().unwrap().as_mut() {
                     if self.project(catalog, dir)? {
                         report.folders_refreshed += 1;

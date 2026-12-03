@@ -35,6 +35,8 @@ export type PersonCard = {
   latest_taken_at: number | null;
   cover: FaceRef | null;
   context: PhotoRef[];
+  /** Hidden from People by the user. */
+  hidden?: boolean;
 };
 
 export type ReviewFace = {
@@ -177,8 +179,6 @@ function writeJson(key: string, value: unknown) {
 export const prefs = {
   order: () => readJson<number[]>('people.order', []),
   setOrder: (ids: number[]) => writeJson('people.order', ids),
-  hidden: () => new Set(readJson<number[]>('people.hidden', [])),
-  setHidden: (ids: Set<number>) => writeJson('people.hidden', [...ids]),
   dismissedMerges: () => new Set(readJson<string[]>('people.dismissedMerges', [])),
   setDismissedMerges: (keys: Set<string>) => writeJson('people.dismissedMerges', [...keys]),
   sort: () => readJson<SortMode>('people.sort', 'custom'),
