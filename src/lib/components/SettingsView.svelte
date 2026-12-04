@@ -154,7 +154,7 @@
   .segmented { display: inline-flex; border: 1px solid var(--hairline); border-radius: var(--radius-control); padding: 2px; gap: 2px; flex-shrink: 0; }
   .segmented button {
     font: inherit; font-size: var(--fs-meta); color: var(--muted);
-    background: none; border: 0; border-radius: 4px; padding: 5px 12px; cursor: pointer;
+    background: none; border: 0; border-radius: calc(var(--radius-control) - 2px); padding: 5px 12px; transition: background 0.15s; cursor: pointer;
   }
   .segmented button:hover { color: var(--text); }
   .segmented button.active { background: var(--nav-active); color: var(--text); font-weight: 500; }

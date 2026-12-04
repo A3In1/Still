@@ -75,6 +75,7 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
         ("photos", "key_time_ms", "INTEGER"),
         ("photos", "color_profile", "TEXT"),
         ("photos", "hdr", "INTEGER NOT NULL DEFAULT 0"),
+        ("photos", "projection", "TEXT"),
         ("faces", "frame_ms", "INTEGER"),
         ("faces", "frame_source", "TEXT"),
         ("photos", "portable_id", "TEXT"),
@@ -82,6 +83,24 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
         ("photos", "available", "INTEGER NOT NULL DEFAULT 1"),
         ("photos", "excluded", "INTEGER NOT NULL DEFAULT 0"),
         ("photos", "fs_mtime_ns", "TEXT"),
+        ("photos", "favorite", "INTEGER NOT NULL DEFAULT 0"),
+        ("photos", "archived", "INTEGER NOT NULL DEFAULT 0"),
+        // Trash: excluded=2, path points into .data/trash, original_path is where it came from.
+        ("photos", "trashed_at", "INTEGER"),
+        ("photos", "original_path", "TEXT"),
+        // Stacks (stacks.rs): stack_id is the cover's portable_id; stack_role 'cover' | 'member' | 'raw'.
+        // stack_cover/stack_off are user choices (cover pick, Unstack) and survive rescans.
+        ("photos", "stack_id", "TEXT"),
+        ("photos", "stack_role", "TEXT"),
+        ("photos", "stack_cover", "INTEGER NOT NULL DEFAULT 0"),
+        ("photos", "stack_off", "INTEGER NOT NULL DEFAULT 0"),
+        ("photos", "camera", "TEXT"),
+        // Catalog-only, derived like thumbhash (duplicates.rs): dHash of the grid thumbnail, xxh3 of the file.
+        ("photos", "dhash", "INTEGER"),
+        ("photos", "content_hash", "TEXT"),
+        // Catalog-only (quality.rs): Laplacian-variance sharpness and mean brightness of the thumbnail.
+        ("photos", "sharpness", "REAL"),
+        ("photos", "brightness", "REAL"),
         ("people", "portable_id", "TEXT"),
         ("people", "user_named", "INTEGER NOT NULL DEFAULT 0"),
         ("faces", "retired", "INTEGER NOT NULL DEFAULT 0"),
@@ -117,6 +136,7 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
         CREATE UNIQUE INDEX IF NOT EXISTS face_source ON faces(source_key);
         CREATE INDEX IF NOT EXISTS photos_folder ON photos(folder_path);
         CREATE INDEX IF NOT EXISTS photos_portable ON photos(portable_id);
+        CREATE INDEX IF NOT EXISTS photos_stack ON photos(stack_id);
         CREATE INDEX IF NOT EXISTS photos_timeline ON photos(available, excluded, COALESCE(taken_at,mtime) DESC, id DESC);
         CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
         CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);")?;

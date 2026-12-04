@@ -15,6 +15,8 @@ pub struct Metadata {
     pub still_time_ms: Option<i64>,
     pub color_profile: Option<String>,
     pub hdr: Option<bool>,
+    /// XMP GPano:ProjectionType, e.g. "equirectangular" for 360° photo spheres.
+    pub projection: Option<String>,
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub taken_at: Option<i64>,
@@ -96,6 +98,8 @@ pub fn probe(path: &Path, video: bool) -> Metadata {
             let _ = f.seek(SeekFrom::Start(0));
             if f.read_exact(&mut header).is_ok() {
                 let text = String::from_utf8_lossy(&header);
+                // shortcut: only XMP within the first 1 MB is seen; fine for JPEG APP1, may miss XMP stored late in HEIC.
+                meta.projection = projection(&text);
                 let length = attribute(&text, "MicroVideoOffset").or_else(|| {
                     let pos = text
                         .find("Semantic=\"MotionPhoto\"")
@@ -124,6 +128,19 @@ pub fn probe(path: &Path, video: bool) -> Metadata {
     }
     meta
 }
+/// Reads GPano:ProjectionType in either XMP form: attribute (`GPano:ProjectionType="x"`) or element (`<GPano:ProjectionType>x<`).
+fn projection(text: &str) -> Option<String> {
+    let after = &text[text.find("GPano:ProjectionType")? + "GPano:ProjectionType".len()..];
+    let value = match after.chars().next()? {
+        '=' => {
+            let quote = after[1..].chars().next().filter(|q| *q == '"' || *q == '\'')?;
+            after[2..].split(quote).next()?
+        }
+        '>' => after[1..].split('<').next()?,
+        _ => return None,
+    };
+    Some(value.trim().to_ascii_lowercase()).filter(|v| v == "equirectangular")
+}
 fn attribute(text: &str, key: &str) -> Option<i64> {
     let after = &text[text.find(&format!("{key}="))? + key.len() + 1..];
     let quote = after.chars().next()?;
@@ -139,7 +156,7 @@ pub fn pair(conn: &rusqlite::Connection) -> Result<(), String> {
     let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
     // Only mutate changed pairs; unchanged reconciles must not invalidate the projection.
     tx.execute_batch("UPDATE photos SET paired_id=NULL,pair_role=NULL,media_subtype=CASE WHEN media_type='video' THEN 'video' WHEN motion_offset IS NOT NULL THEN 'motion_embedded' WHEN frame_count>1 THEN 'animated' ELSE 'still' END
-        WHERE paired_id IS NOT NULL AND (available=0 OR excluded=1 OR NOT EXISTS(SELECT 1 FROM photos q WHERE q.id=photos.paired_id AND q.available=1 AND q.excluded=0 AND q.paired_id=photos.id AND (photos.content_id IS NULL OR q.content_id IS NULL OR photos.content_id=q.content_id)));").map_err(|e|e.to_string())?;
+        WHERE paired_id IS NOT NULL AND (available=0 OR excluded=1 OR NOT EXISTS(SELECT 1 FROM photos q WHERE q.id=photos.paired_id AND q.available=1 AND q.excluded=photos.excluded AND q.paired_id=photos.id AND (photos.content_id IS NULL OR q.content_id IS NULL OR photos.content_id=q.content_id)));").map_err(|e|e.to_string())?;
     let rows:Vec<(i64,String,String,Option<String>,i64,Option<i64>)> = tx.prepare("SELECT id,path,media_type,content_id,COALESCE(taken_at,mtime),anim_duration_ms FROM photos WHERE available=1 AND excluded=0 AND paired_id IS NULL AND media_subtype IN ('still','video') ORDER BY id").map_err(|e|e.to_string())?.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|e|e.to_string())?.collect::<rusqlite::Result<_>>().map_err(|e|e.to_string())?;
     let mut used = std::collections::HashSet::new();
     for strong in [true, false] {
@@ -280,4 +297,17 @@ fn samsung_range(file: &mut std::fs::File, size: u64) -> Option<(u64, u64)> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn projection_reads_gpano_equirectangular() {
+        let attr = r#"<rdf:Description xmlns:GPano="http://ns.google.com/photos/1.0/panorama/" GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True"/>"#;
+        let elem = "<GPano:ProjectionType>equirectangular</GPano:ProjectionType>";
+        assert_eq!(super::projection(attr).as_deref(), Some("equirectangular"));
+        assert_eq!(super::projection(elem).as_deref(), Some("equirectangular"));
+        assert_eq!(super::projection(r#"GPano:ProjectionType="cylindrical""#), None);
+        assert_eq!(super::projection("JFIF Exif <x:xmpmeta><rdf:Description tiff:Make=\"Canon\"/></x:xmpmeta>"), None);
+    }
 }

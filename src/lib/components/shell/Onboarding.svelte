@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import { pickFolder } from './library';
+  import SleepyCat from './SleepyCat.svelte';
 
   /** Called with the chosen folder; the caller starts indexing and shows the timeline. */
   export let onChosen: (path: string) => void;
@@ -31,9 +32,7 @@
 
 <div class="onboarding">
   <div class="inner">
-    <svg class="mark" viewBox="0 0 24 24" width="32" height="32" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true">
-      <path d="M3 8V3h5M16 3h5v5M21 16v5h-5M8 21H3v-5" />
-    </svg>
+    <div class="mark"><SleepyCat size={168} /></div>
     <h1>Choose your photo folders</h1>
     <p>Still indexes your photos where they are. Nothing is copied, moved or uploaded.</p>
 
@@ -59,8 +58,13 @@
     overflow-y: auto;
   }
   .inner { max-width: 460px; width: 100%; display: flex; flex-direction: column; align-items: center; text-align: center; }
-  .mark { margin-bottom: 28px; }
-  h1 { margin: 0; font-size: 32px; font-weight: 600; letter-spacing: -0.02em; }
+  .mark { margin-bottom: 24px; animation: rise 0.6s var(--spring) both; }
+  h1, .inner > p, .drop { animation: rise 0.5s ease-out both; }
+  h1 { animation-delay: 0.08s; }
+  .inner > p { animation-delay: 0.14s; }
+  .drop { animation-delay: 0.2s; }
+  @keyframes rise { from { opacity: 0; transform: translateY(10px); } }
+  h1 { margin: 0; font-family: var(--font-round); font-size: 32px; font-weight: 700; letter-spacing: -0.02em; }
   p { margin: 12px 0 0; font-size: var(--fs-body); line-height: 1.55; color: var(--muted); }
   .drop {
     margin-top: 36px;
@@ -71,14 +75,18 @@
     align-items: center;
     gap: 8px;
     background: var(--sidebar-bg);
-    border: 1px dashed var(--hairline);
-    border-radius: 8px;
+    border: 1.5px dashed var(--hairline);
+    border-radius: var(--radius-card);
     font: inherit;
     color: var(--text);
     cursor: pointer;
-    transition: background 0.15s, border-color 0.15s;
+    transition: background 0.15s, border-color 0.15s, transform 0.25s var(--spring);
   }
-  .drop:hover, .drop.over { background: var(--surface-hover); border-color: var(--muted); }
+  .drop:hover { background: var(--surface-hover); border-color: var(--accent); }
+  .drop.over { background: var(--accent-soft); border-color: var(--accent); transform: scale(1.02); }
+  .drop:active { transform: scale(0.98); }
+  .drop svg { color: var(--accent); transition: transform 0.25s var(--spring); }
+  .drop:hover svg, .drop.over svg { transform: translateY(-2px) scale(1.1); }
   .drop:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
   .primary { font-size: var(--fs-day); font-weight: 500; margin-top: 4px; }
   .secondary { font-size: var(--fs-meta); color: var(--muted); }

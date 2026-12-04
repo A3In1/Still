@@ -4,9 +4,14 @@ use tauri::{Emitter, Manager, State};
 
 pub mod db;
 pub mod face_worker;
+pub mod bulk;
+pub mod duplicates;
+pub mod stacks;
+pub mod edit;
 pub mod indexing;
 pub mod media;
 pub mod people;
+pub mod quality;
 pub mod scanner;
 pub mod updates;
 
@@ -58,6 +63,15 @@ pub struct PhotoRecord {
     pub color_profile: Option<String>,
     pub hdr: i64,
     pub thumbhash: Option<String>,
+    pub projection: Option<String>,
+    pub favorite: i64,
+    pub archived: i64,
+    pub trashed_at: Option<i64>,
+    pub stack_id: Option<String>,
+    pub stack_role: Option<String>,
+    /// On covers: frames in the stack (a RAW+JPEG pair counts once) and whether it holds a RAW.
+    pub stack_count: Option<i64>,
+    pub stack_raw: bool,
 }
 
 use notify::{RecursiveMode, Watcher};
@@ -78,14 +92,14 @@ fn get_photo_count(state: State<'_, AppState>) -> Result<i64, String> {
         .as_ref()
         .ok_or("Database unavailable")?
         .query_row(
-            "SELECT COUNT(*) FROM photos WHERE available=1 AND excluded=0 AND COALESCE(pair_role,'')<>'motion'",
+            &format!("SELECT COUNT(*) FROM photos WHERE {VISIBLE}"),
             [],
             |r| r.get(0),
         )
         .map_err(|e| e.to_string())
 }
 
-fn reconcile(app: &tauri::AppHandle, path: &std::path::Path) -> indexing::ScanReport {
+pub(crate) fn reconcile(app: &tauri::AppHandle, path: &std::path::Path) -> indexing::ScanReport {
     let state = app.state::<AppState>();
     let mut projected = 0;
     let report = state.indexer.scan(path, &state.db_conn, |r| {
@@ -209,7 +223,8 @@ async fn initialize_indexing(
         }
         let handle = app.clone();
         tauri::async_runtime::spawn_blocking(move || {
-            reconcile(&handle, std::path::Path::new(&path))
+            reconcile(&handle, std::path::Path::new(&path));
+            bulk::purge_expired(&handle);
         });
     }
     Ok(())
@@ -225,8 +240,14 @@ fn haversine(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     r * c
 }
 
-const PHOTO_COLUMNS: &str = "id, path, COALESCE(taken_at, mtime), city, country, lat, lng, width, height, size+COALESCE((SELECT partner.size FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),0), COALESCE(media_type,'photo'), thumb_path, duration, COALESCE(fs_mtime_ns,'')||COALESCE((SELECT ':'||partner.fs_mtime_ns FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),''),media_subtype,pair_role,paired_id,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,thumbhash";
-const VISIBLE: &str = "available=1 AND excluded=0 AND COALESCE(pair_role,'')<>'motion'";
+const PHOTO_COLUMNS: &str = "id, path, COALESCE(taken_at, mtime), city, country, lat, lng, width, height, size+COALESCE((SELECT partner.size FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),0), COALESCE(media_type,'photo'), thumb_path, duration, COALESCE(fs_mtime_ns,'')||COALESCE((SELECT ':'||partner.fs_mtime_ns FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),''),media_subtype,pair_role,paired_id,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,thumbhash,projection,favorite,archived,trashed_at,stack_id,stack_role,
+    CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND s.available=1 AND s.excluded=0) END,
+    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND s.available=1 AND s.excluded=0)";
+/// Everything in the library (People, search); the Timeline additionally hides archived items.
+/// Trashed items have excluded=2, so both exclude them.
+/// Hidden stack members (burst frames, RAW halves) are reached through their cover.
+const LIBRARY: &str = "available=1 AND excluded=0 AND COALESCE(pair_role,'')<>'motion' AND COALESCE(stack_role,'cover')='cover'";
+const VISIBLE: &str = "available=1 AND excluded=0 AND archived=0 AND COALESCE(pair_role,'')<>'motion' AND COALESCE(stack_role,'cover')='cover'";
 const TIMELINE: &str = "ORDER BY COALESCE(taken_at, mtime) DESC, id DESC";
 
 fn photo_row(row: &rusqlite::Row) -> rusqlite::Result<PhotoRecord> {
@@ -259,6 +280,14 @@ fn photo_row(row: &rusqlite::Row) -> rusqlite::Result<PhotoRecord> {
         color_profile: row.get(25)?,
         hdr: row.get(26)?,
         thumbhash: row.get(27)?,
+        projection: row.get(28)?,
+        favorite: row.get(29)?,
+        archived: row.get(30)?,
+        trashed_at: row.get(31)?,
+        stack_id: row.get(32)?,
+        stack_role: row.get(33)?,
+        stack_count: row.get(34)?,
+        stack_raw: row.get::<_, Option<bool>>(35)?.unwrap_or(false),
     })
 }
 
@@ -333,7 +362,7 @@ fn get_photos(
     let Some((lat, lng)) = center else {
         return photos_where(
             conn,
-            &format!("{VISIBLE} AND {text} {TIMELINE} LIMIT ?2 OFFSET ?3"),
+            &format!("{LIBRARY} AND {text} {TIMELINE} LIMIT ?2 OFFSET ?3"),
             rusqlite::params![fts, limit as i64, offset as i64],
         );
     };
@@ -347,7 +376,7 @@ fn get_photos(
         (lng - dlng, lng + dlng)
     };
     let mut stmt = conn
-        .prepare(&format!("SELECT id, lat, lng, {text} FROM photos WHERE {VISIBLE}
+        .prepare(&format!("SELECT id, lat, lng, {text} FROM photos WHERE {LIBRARY}
             AND ({text} OR (lat BETWEEN ?2 AND ?3 AND lng BETWEEN ?4 AND ?5)) {TIMELINE}"))
         .map_err(|e| e.to_string())?;
     let ids = stmt
@@ -627,7 +656,7 @@ fn search_suggest(query: String, state: State<'_, AppState>) -> Result<SearchSug
         .collect::<rusqlite::Result<_>>()
         .map_err(e)?;
     let candidates_for = |tokens: &[String], column: &str| {
-        format!("{VISIBLE} AND id IN (SELECT rowid FROM photo_search WHERE photo_search MATCH '{}')", fts_match(tokens, Some(column)))
+        format!("{LIBRARY} AND id IN (SELECT rowid FROM photo_search WHERE photo_search MATCH '{}')", fts_match(tokens, Some(column)))
     };
     let candidates = |column: &str| candidates_for(&tokens, column);
     out.places = conn
@@ -972,25 +1001,9 @@ async fn delete_photo(
         let p = std::path::Path::new(&path);
         let dir = p.parent().ok_or("Invalid path")?;
         let local = indexing::open_folder(dir)?;
-        let name=p.file_name().unwrap().to_string_lossy();
-        let partner:Option<String>=local.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id WHERE p.path=?1",[&name],|r|r.get(0)).unwrap_or(None);
-        let mut files=vec![p.to_path_buf()];if let Some(partner)=partner{files.push(dir.join(partner));}
-        if delete_from_disk {
-            // Stage both files first so a permission error on the second leaves the pair intact.
-            let mut staged=Vec::new();
-            for file in &files {
-                let temp=media::cache::temporary(file);
-                if let Err(e)=std::fs::rename(file,&temp) {
-                    for (original,temp) in staged.iter().rev(){std::fs::rename(temp,original).map_err(|r|format!("Delete failed: {e}; rollback failed: {r}"))?;}
-                    return Err(e.to_string());
-                }
-                staged.push((file.clone(),temp));
-            }
-            for (_,temp) in &staged { std::fs::remove_file(temp).map_err(|e|format!("Could not remove staged file {}: {e}",temp.display()))?; }
-        }
-        let tx=local.unchecked_transaction().map_err(|e|e.to_string())?;
-        for file in &files {tx.execute("UPDATE photos SET available=0,excluded=1 WHERE path=?1",[file.file_name().unwrap().to_string_lossy()]).map_err(|e|e.to_string())?;}
-        tx.commit().map_err(|e|e.to_string())?;
+        let tx = local.unchecked_transaction().map_err(|e| e.to_string())?;
+        remove_photo(&tx, dir, &p.file_name().unwrap().to_string_lossy(), delete_from_disk)?;
+        tx.commit().map_err(|e| e.to_string())?;
         if let Some(c) = state.db_conn.lock().unwrap().as_mut() {
             state.indexer.project(c, dir)?;
         }
@@ -998,6 +1011,28 @@ async fn delete_photo(
     })
     .await
     .map_err(|e| e.to_string())?
+}
+
+/// Removes a photo and its paired partner from the folder index (and disk); the caller wraps it in a transaction.
+/// `name` is relative to `dir`.
+pub(crate) fn remove_photo(local: &Connection, dir: &std::path::Path, name: &str, delete_from_disk: bool) -> Result<(), String> {
+    let partner:Option<String>=local.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id WHERE p.path=?1",[name],|r|r.get(0)).unwrap_or(None);
+    let mut files=vec![name.to_string()];if let Some(partner)=partner{files.push(partner);}
+    if delete_from_disk {
+        // Stage both files first so a permission error on the second leaves the pair intact.
+        let mut staged=Vec::new();
+        for file in files.iter().map(|f|dir.join(f)).filter(|f|f.exists()) {
+            let temp=media::cache::temporary(&file);
+            if let Err(e)=std::fs::rename(&file,&temp) {
+                for (original,temp) in staged.iter().rev(){std::fs::rename(temp,original).map_err(|r|format!("Delete failed: {e}; rollback failed: {r}"))?;}
+                return Err(e.to_string());
+            }
+            staged.push((file,temp));
+        }
+        for (_,temp) in &staged { std::fs::remove_file(temp).map_err(|e|format!("Could not remove staged file {}: {e}",temp.display()))?; }
+    }
+    for file in &files {local.execute("UPDATE photos SET available=0,excluded=1 WHERE path=?1",[file]).map_err(|e|e.to_string())?;}
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -1086,6 +1121,20 @@ pub fn run() {
             update_image_metadata,
             rename_image,
             delete_photo,
+            bulk::get_collection,
+            stacks::get_stack,
+            stacks::set_stack_cover,
+            stacks::unstack,
+            duplicates::get_duplicates,
+            duplicates::dismiss_duplicates,
+            bulk::set_photo_flag,
+            bulk::trash_photos,
+            bulk::restore_photos,
+            bulk::delete_permanently,
+            bulk::empty_trash,
+            edit::export_photos,
+            edit::cancel_export,
+            edit::edit_photos,
             people::get_people,
             people::get_faces_by_person,
             people::rename_person,
@@ -1097,6 +1146,12 @@ pub fn run() {
             people::get_review_faces,
             people::batch_review_faces,
             people::merge_people,
+            people::set_person_hidden,
+            bulk::get_folders,
+            people::split_person,
+            people::suggest_split,
+            quality::get_bursts,
+            quality::dismiss_quality,
             people::get_merge_suggestions,
             face_worker::start_face_scan,
             face_worker::cancel_face_scan,

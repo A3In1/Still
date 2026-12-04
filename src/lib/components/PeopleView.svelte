@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SleepyCat from './shell/SleepyCat.svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
   import { onMount, tick } from 'svelte';
@@ -24,7 +25,8 @@
   let tab: 'people' | 'unnamed' = 'people';
   let sort: SortMode = prefs.sort();
   let order: number[] = prefs.order();
-  let hidden = prefs.hidden();
+  // Hidden people come from the backend (settings.db, by stable id), so hiding survives regrouping.
+  $: hidden = new Set(cards.filter(c => c.hidden).map(c => c.id));
   let showHidden = false;
   let dismissed = prefs.dismissedMerges();
   let suggestions: MergeSuggestion[] = [];
@@ -182,11 +184,10 @@
     try { await rename(cluster, name); } catch (e) { error = String(e); }
   }
 
-  function setHidden(id: number, hide: boolean) {
-    const next = new Set(hidden);
-    if (hide) next.add(id); else next.delete(id);
-    hidden = next;
-    prefs.setHidden(hidden);
+  async function setHidden(id: number, hide: boolean) {
+    try { await invoke('set_person_hidden', { id, hidden: hide }); }
+    catch (e) { error = String(e); return; }
+    cards = cards.map(c => (c.id === id ? { ...c, hidden: hide } : c));
     if (hide && selectedId === id) void closePerson();
   }
 
@@ -294,7 +295,7 @@
   {#if selectedId != null && (selectedPerson || !loaded)}
     {#if selectedPerson}
       {@const person = selectedPerson}
-      <div in:fade={{ duration: 150 }}>
+      <div class="person-pane" in:fade={{ duration: 150 }}>
         <PersonDetail
           {person}
           version={detailVersion}
@@ -306,6 +307,7 @@
           onReview={() => review = { personId: person.id }}
           onRemoved={(ids) => onFacesRemoved(person.id, ids)}
           onError={(m) => error = m}
+          onSplit={() => void refreshAll()}
         />
       </div>
     {/if}
@@ -378,6 +380,7 @@
         {/if}
         {#if visibleNamed.length === 0}
           <div class="empty">
+            <SleepyCat size={120} />
             {#if cards.length === 0}
               <p class="empty-title">No people yet</p>
               <p>{faceStatus.message || 'Faces are found automatically as your photos are indexed.'}</p>
@@ -401,6 +404,7 @@
       {:else}
         {#if unnamed.length === 0}
           <div class="empty">
+            <SleepyCat size={120} />
             <p class="empty-title">No unnamed faces</p>
             <p>Everyone we’ve found has a name. New faces appear here as photos are indexed.</p>
           </div>
@@ -443,6 +447,7 @@
 {/if}
 
 <style>
+  .person-pane { height: 100%; }
   .people-view { flex: 1; height: 100%; overflow-y: auto; background: var(--bg); color: var(--text); position: relative; font-family: var(--font); container-type: inline-size; }
   .page { padding: 40px var(--gutter) 64px; }
   .error { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 16px var(--gutter) 0; padding: 10px 14px; border: 1px solid var(--hairline); border-radius: var(--radius-control); color: var(--danger); font-size: var(--fs-meta); }
@@ -452,14 +457,15 @@
   h1 { margin: 0; font-size: var(--fs-title); font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; }
   .subtitle { margin: 10px 0 0; font-size: var(--fs-body); color: var(--muted); }
   .header-actions { display: flex; align-items: center; gap: 16px; padding-top: 6px; }
-  .outline { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; background: var(--bg); color: var(--text); border: 1px solid var(--hairline); border-radius: 2px; font: inherit; font-size: var(--fs-body); cursor: pointer; white-space: nowrap; }
+  .outline { display: inline-flex; align-items: center; gap: 8px; padding: 9px 16px; background: var(--bg); color: var(--text); border: 1px solid var(--hairline); border-radius: var(--radius-control); font: inherit; font-size: var(--fs-body); cursor: pointer; white-space: nowrap; transition: background 0.15s, transform 0.12s; }
+  .outline:active { transform: scale(0.97); }
   .outline:hover { background: var(--surface-hover); }
 
   .tabbar { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-top: 44px; }
   .tabs { display: flex; gap: 32px; }
   .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; padding: 0 0 14px; font: inherit; font-size: var(--fs-body); color: var(--muted); cursor: pointer; }
   .tabs button:hover { color: var(--text); }
-  .tabs button.active { color: var(--text); font-weight: 600; border-bottom-color: var(--text); }
+  .tabs button.active { color: var(--text); font-weight: 600; border-bottom-color: var(--accent); }
   .tabs span { margin-left: 6px; font-size: var(--fs-meta); color: var(--muted); font-weight: 400; }
 
   .sort { position: relative; padding-bottom: 14px; }
@@ -499,7 +505,8 @@
 
   .empty { padding: 72px 0; text-align: center; color: var(--muted); font-size: var(--fs-body); display: flex; flex-direction: column; align-items: center; gap: 4px; }
   .empty p { margin: 0; }
-  .empty-title { color: var(--text); font-size: var(--fs-day); font-weight: 500; }
+  .empty-title { color: var(--text); font-family: var(--font-round); font-size: 17px; font-weight: 600; }
+  .empty :global(.cat) { margin-bottom: 14px; }
   .empty .outline { margin-top: 16px; }
 
   .banner { display: flex; align-items: center; gap: 18px; margin-top: 48px; padding: 22px 0; border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); }

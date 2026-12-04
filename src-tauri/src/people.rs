@@ -306,6 +306,135 @@ pub async fn assign_face(
     }).await.map_err(|e|e.to_string())?
 }
 
+/// Split: moves these faces of one person to a new, unnamed person. The faces are recorded as the
+/// user's choice, so regrouping never puts them back. Returns the new person's id.
+#[tauri::command]
+pub async fn split_person(face_ids: Vec<i64>, app: tauri::AppHandle) -> Result<i64, String> {
+    if face_ids.is_empty() {
+        return Err("Choose the faces to move".into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let guard = state.indexer.gate.lock().unwrap();
+        let mut catalog = state.db_conn.lock().unwrap();
+        let c = catalog.as_mut().ok_or("Catalog unavailable")?;
+        let folder: String = c
+            .query_row("SELECT p.folder_path FROM photos p JOIN faces f ON f.photo_id=p.id WHERE f.id=?1", [face_ids[0]], |r| r.get(0))
+            .map_err(text)?;
+        let local = crate::indexing::open_folder(std::path::Path::new(&folder))?;
+        let uuid: String = local.query_row("SELECT lower(hex(randomblob(16)))", [], |r| r.get(0)).map_err(text)?;
+        let name = format!("Person #{}", &uuid[..6]);
+        local
+            .execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0)", rusqlite::params![name, uuid])
+            .map_err(text)?;
+        drop(local);
+        state.indexer.project(c, std::path::Path::new(&folder))?;
+        let person: i64 = c.query_row("SELECT id FROM people WHERE portable_id=?1", [&uuid], |r| r.get(0)).map_err(text)?;
+        let reviews: Vec<(i64, i64, bool)> = face_ids.iter().map(|&f| (f, person, false)).collect();
+        state.indexer.review_faces(c, &reviews)?;
+        drop(catalog);
+        drop(guard);
+        crate::face_worker::schedule(&app);
+        Ok(person)
+    })
+    .await
+    .map_err(text)?
+}
+
+/// Two face groups (largest first) that split this person most cleanly: 2-means on the face
+/// embeddings, started from the two least alike faces. Faces without a vector stay in the first.
+#[tauri::command]
+pub async fn suggest_split(person_id: i64, app: tauri::AppHandle) -> Result<Vec<Vec<i64>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let guard = state.db_conn.lock().unwrap();
+        let conn = guard.as_ref().ok_or("DB not initialized")?;
+        let Some(version) = space(&app, conn)? else {
+            return Err("Faces are still being read".into());
+        };
+        let rows: Vec<(i64, Option<Vec<u8>>)> = conn
+            .prepare("SELECT f.id,(SELECT v.vector FROM recognition_vectors v WHERE v.source_key=f.source_key AND v.model_version=?2 LIMIT 1)
+                FROM faces f WHERE f.person_id=?1 AND f.retired=0 ORDER BY f.id")
+            .map_err(text)?
+            .query_map(rusqlite::params![person_id, version], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(text)?
+            .collect::<rusqlite::Result<_>>()
+            .map_err(text)?;
+        let mut ids = Vec::new();
+        let mut vecs = Vec::new();
+        let mut loose = Vec::new();
+        for (id, blob) in rows {
+            match blob.and_then(vector) {
+                Some(v) => { ids.push(id); vecs.push(v); }
+                None => loose.push(id),
+            }
+        }
+        let side = two_means(&vecs);
+        let mut a: Vec<i64> = loose;
+        let mut b = Vec::new();
+        for (i, &s) in side.iter().enumerate() {
+            if s { b.push(ids[i]) } else { a.push(ids[i]) }
+        }
+        if b.len() > a.len() {
+            std::mem::swap(&mut a, &mut b);
+        }
+        Ok(vec![a, b])
+    })
+    .await
+    .map_err(text)?
+}
+
+/// true = second group. Fewer than two vectors: everything in the first group.
+fn two_means(vecs: &[Vec<f32>]) -> Vec<bool> {
+    if vecs.len() < 2 {
+        return vec![false; vecs.len()];
+    }
+    let mean = |pick: &dyn Fn(usize) -> bool| {
+        let mut sum = vec![0f32; vecs[0].len()];
+        for (i, v) in vecs.iter().enumerate() {
+            if pick(i) {
+                for (a, b) in sum.iter_mut().zip(v) { *a += b; }
+            }
+        }
+        normalized(&sum).ok()
+    };
+    // Seeds: the face least like the whole group, then the face least like that one.
+    let all = mean(&|_| true).unwrap_or_else(|| vecs[0].clone());
+    let far = |c: &[f32]| (0..vecs.len()).min_by(|&i, &j| dot(&vecs[i], c).total_cmp(&dot(&vecs[j], c))).unwrap();
+    let s1 = far(&all);
+    let s0 = far(&vecs[s1]);
+    let (mut c0, mut c1) = (vecs[s0].clone(), vecs[s1].clone());
+    let mut side = vec![false; vecs.len()];
+    for _ in 0..20 {
+        let next: Vec<bool> = vecs.iter().map(|v| dot(v, &c1) > dot(v, &c0)).collect();
+        if next == side && next.iter().any(|&s| s) {
+            break;
+        }
+        side = next;
+        match (mean(&|i| !side[i]), mean(&|i| side[i])) {
+            (Some(a), Some(b)) => { c0 = a; c1 = b; }
+            _ => break,
+        }
+    }
+    side
+}
+
+#[cfg(test)]
+mod split_tests {
+    use super::two_means;
+
+    #[test]
+    fn two_means_separates_two_people() {
+        let v = |a: f32, b: f32| { let n = (a * a + b * b).sqrt(); vec![a / n, b / n, 0.0] };
+        let faces = vec![v(1.0, 0.1), v(1.0, 0.0), v(0.9, 0.2), v(0.1, 1.0), v(0.0, 1.0)];
+        let side = two_means(&faces);
+        assert_eq!(side[0], side[1]);
+        assert_eq!(side[0], side[2]);
+        assert_eq!(side[3], side[4]);
+        assert_ne!(side[0], side[3]);
+    }
+}
+
 #[derive(Serialize)]
 pub struct FaceRef {
     pub face_id: i64,
@@ -339,6 +468,8 @@ pub struct PersonCard {
     pub latest_taken_at: Option<i64>,
     pub cover: Option<FaceRef>,
     pub context: Vec<PhotoRef>,
+    /// Hidden from People by the user.
+    pub hidden: bool,
 }
 
 #[derive(Serialize)]
@@ -380,9 +511,10 @@ pub async fn get_people_cards(app: tauri::AppHandle) -> Result<Vec<PersonCard>, 
         let state = app.state::<AppState>();
         let guard = state.db_conn.lock().unwrap();
         let conn = guard.as_ref().ok_or("DB not initialized")?;
-        let people: Vec<(i64, String, bool, i64, Option<i64>)> = conn
+        let hidden = state.indexer.hidden_people()?;
+        let people: Vec<(i64, String, bool, i64, Option<i64>, String)> = conn
             .prepare(&format!(
-                "SELECT p.id,p.name,COALESCE(p.user_named,0),COUNT(DISTINCT ph.id),MAX(COALESCE(ph.taken_at,ph.mtime))
+                "SELECT p.id,p.name,COALESCE(p.user_named,0),COUNT(DISTINCT ph.id),MAX(COALESCE(ph.taken_at,ph.mtime)),p.portable_id
                  FROM people p LEFT JOIN faces f ON f.person_id=p.id AND f.retired=0
                  LEFT JOIN photos ph ON ph.id=f.photo_id AND ph.available=1 AND ph.excluded=0
                  GROUP BY p.id
@@ -390,7 +522,7 @@ pub async fn get_people_cards(app: tauri::AppHandle) -> Result<Vec<PersonCard>, 
                  ORDER BY COUNT(DISTINCT ph.id) DESC,p.id"
             ))
             .map_err(text)?
-            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
             .map_err(text)?
             .collect::<rusqlite::Result<_>>()
             .map_err(text)?;
@@ -411,7 +543,7 @@ pub async fn get_people_cards(app: tauri::AppHandle) -> Result<Vec<PersonCard>, 
             ))
             .map_err(text)?;
         let mut cards = Vec::with_capacity(people.len());
-        for (id, name, user_named, photo_count, latest_taken_at) in people {
+        for (id, name, user_named, photo_count, latest_taken_at, uuid) in people {
             let cover = cover_q
                 .query_row([id], |r| {
                     Ok(FaceRef {
@@ -451,6 +583,7 @@ pub async fn get_people_cards(app: tauri::AppHandle) -> Result<Vec<PersonCard>, 
                 latest_taken_at,
                 cover,
                 context,
+                hidden: hidden.contains(&uuid),
             });
         }
         Ok(cards)
@@ -741,6 +874,18 @@ pub async fn batch_review_faces(
     })
     .await
     .map_err(text)?
+}
+
+/// Hides a person from People (or shows them again). Kept in settings by portable id, so it
+/// survives regrouping, and automatic grouping never merges a hidden person into anyone.
+#[tauri::command]
+pub fn set_person_hidden(id: i64, hidden: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
+    let uuid: String = {
+        let guard = state.db_conn.lock().unwrap();
+        let conn = guard.as_ref().ok_or("DB not initialized")?;
+        conn.query_row("SELECT portable_id FROM people WHERE id=?1", [id], |r| r.get(0)).map_err(text)?
+    };
+    state.indexer.set_person_hidden(&uuid, hidden)
 }
 
 #[tauri::command]
