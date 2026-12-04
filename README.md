@@ -20,7 +20,7 @@
 - **Rich media.** HEIC, Live Photos (they play on hover), GIF/animated images, long exposures and videos.
 - **Details and places.** An info panel shows the camera, date, size, dimensions and location on a map. You can edit the name, date, location and description.
 - **Search.** `⌘K` or `/` opens the command palette to find photos and people fast.
-- **Private by design.** No account, no cloud, no telemetry. Indexes live next to your photos (`.data/` in each folder) and in the app's own data folder. Face models run locally.
+- **Private by design.** No account, no cloud, no telemetry. Indexes live next to your photos (`.data/` in each folder) and in the app's own data folder. Face models run locally. Network use is limited to update checks, the Inter font from Google Fonts, and, when you edit a photo's location, the OpenStreetMap map and place search.
 - **Light and dark themes**, and automatic updates.
 
 ![People](static/screenshots/people.png)

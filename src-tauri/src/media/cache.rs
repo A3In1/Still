@@ -52,7 +52,7 @@ impl Drop for Permit<'_> {
 }
 pub fn key(path: &Path, variant: &str, dir: &Path) -> Result<PathBuf, String> {
     use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let mut h = xxhash_rust::xxh3::Xxh3::new();
     path.hash(&mut h);
     variant.hash(&mut h);
     let m = std::fs::metadata(path).map_err(|e| e.to_string())?;
@@ -113,4 +113,28 @@ pub fn sweep(root: &Path, quota: u64) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// Thumbnails and face crops are regenerated on demand, so anything unused for `max_age`
+/// (orphans of edited, moved or deleted photos included) is deleted. Separate from the
+/// size quota, so a large library never evicts thumbnails it is still showing.
+pub fn expire(root: &Path, dirs: &[&str], max_age: std::time::Duration) {
+    for name in dirs {
+        let Ok(entries) = std::fs::read_dir(root.join(name)) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let used = [meta.accessed(), meta.modified()]
+                .into_iter()
+                .flatten()
+                .max()
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            if meta.is_file() && used.elapsed().is_ok_and(|age| age > max_age) {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
 }

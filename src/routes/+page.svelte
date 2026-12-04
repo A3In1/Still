@@ -38,19 +38,14 @@
   // ---- Timeline (keyset paging, newest first) ----------------------------------------------------
   let allPhotos: Photo[] = [];
   let hasMore = true;
-  let useKeyset = true;
   let loadingAll = false;
   let generation = 0;
   let currentLoad: Promise<void> | null = null;
   let totalPhotos = 0;
   const timelineScroll = { top: 0 };
 
-  async function fetchTimeline(cursor: PhotoCursor | null, offset: number, limit: number): Promise<Photo[]> {
-    if (useKeyset) {
-      try { return await invoke<Photo[]>('get_photos_after', { cursor, limit }); }
-      catch { useKeyset = false; }
-    }
-    return invoke<Photo[]>('get_photos', { offset, limit, query: null });
+  function fetchTimeline(cursor: PhotoCursor | null, limit: number): Promise<Photo[]> {
+    return invoke<Photo[]>('get_photos_after', { cursor, limit });
   }
 
   /** Reloads from the top, keeping as many photos as are loaded now so the scroll position survives. */
@@ -58,7 +53,7 @@
     const gen = ++generation;
     const limit = Math.min(Math.max(PAGE_SIZE, allPhotos.length), 20000);
     try {
-      const result = await fetchTimeline(null, 0, limit);
+      const result = await fetchTimeline(null, limit);
       if (gen !== generation) return;
       allPhotos = result;
       hasMore = result.length === limit;
@@ -75,10 +70,10 @@
     const last = allPhotos[allPhotos.length - 1];
     currentLoad = (async () => {
       try {
-        const result = await fetchTimeline(last ? { ts: last.mtime, id: last.id } : null, allPhotos.length, PAGE_SIZE);
+        const result = await fetchTimeline(last ? { ts: last.mtime, id: last.id } : null, PAGE_SIZE);
         if (gen !== generation) return;
-        const seen = new Set(allPhotos.map((p) => p.id));
-        allPhotos = [...allPhotos, ...result.filter((p) => !seen.has(p.id))];
+        // Keyset pages start strictly after the cursor, so they never repeat a photo.
+        allPhotos = allPhotos.concat(result);
         hasMore = result.length === PAGE_SIZE;
       } catch (e) {
         console.error(e);

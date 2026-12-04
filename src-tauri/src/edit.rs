@@ -161,7 +161,7 @@ fn carried_metadata(original: &[u8], taken_at: i64, size: (u32, u32), strip_gps:
         .unwrap_or_else(Metadata::new);
     let has_date = exif_of(original).is_some_and(|e| e.get_field(Tag::DateTimeOriginal, In::PRIMARY).is_some());
     if !has_date {
-        if let Some(date) = chrono::DateTime::from_timestamp(taken_at, 0) {
+        if let Some(date) = chrono::DateTime::from_timestamp(taken_at, 0).map(|d| d.with_timezone(&chrono::Local)) {
             m.set_tag(ExifTag::DateTimeOriginal(date.format("%Y:%m:%d %H:%M:%S").to_string()));
         }
     }

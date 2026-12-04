@@ -1,4 +1,4 @@
-use rusqlite::{params, Connection, Result};
+use rusqlite::{Connection, Result};
 
 pub fn init_db(db_path: &str) -> Result<Connection> {
     let conn = Connection::open(db_path)?;
@@ -164,46 +164,4 @@ pub struct MediaRecord {
     pub media_type: String,
     pub thumb_path: Option<String>,
     pub duration: Option<i64>,
-}
-
-pub fn insert_photos(conn: &mut Connection, records: &[MediaRecord]) -> Result<()> {
-    let tx = conn.transaction()?;
-    {
-        let mut stmt = tx.prepare(
-            "INSERT INTO photos (path, size, mtime, taken_at, city, country, lat, lng, width, height, media_type, thumb_path, duration)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
-             ON CONFLICT(path) DO UPDATE SET
-                size = excluded.size,
-                mtime = excluded.mtime,
-                taken_at = excluded.taken_at,
-                city = excluded.city,
-                country = excluded.country,
-                lat = excluded.lat,
-                lng = excluded.lng,
-                width = excluded.width,
-                height = excluded.height,
-                media_type = excluded.media_type,
-                thumb_path = COALESCE(excluded.thumb_path, photos.thumb_path),
-                duration = excluded.duration"
-        )?;
-        for r in records {
-            stmt.execute(params![
-                r.path,
-                r.size,
-                r.mtime,
-                r.taken_at,
-                r.city,
-                r.country,
-                r.lat,
-                r.lng,
-                r.width,
-                r.height,
-                r.media_type,
-                r.thumb_path,
-                r.duration
-            ])?;
-        }
-    }
-    tx.commit()?;
-    Ok(())
 }

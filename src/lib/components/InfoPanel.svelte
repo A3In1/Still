@@ -5,6 +5,9 @@
   import type { Photo } from '../types';
   import { cameraName, cameraRows, videoRows, imageRows, locationRows, descriptionRows, timeZone, type MediaDetails } from '../mediaDetails';
   import 'leaflet/dist/leaflet.css';
+  import markerIcon from 'leaflet/dist/images/marker-icon.png';
+  import markerIcon2x from 'leaflet/dist/images/marker-icon-2x.png';
+  import markerShadow from 'leaflet/dist/images/marker-shadow.png';
 
   export let photo: Photo;
   export let onClose: () => void;
@@ -93,9 +96,9 @@
       const L = await import('leaflet');
       delete (L.Icon.Default.prototype as any)._getIconUrl;
       L.Icon.Default.mergeOptions({
-        iconRetinaUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon-2x.png',
-        iconUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-icon.png',
-        shadowUrl: 'https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.7.1/images/marker-shadow.png',
+        iconRetinaUrl: markerIcon2x,
+        iconUrl: markerIcon,
+        shadowUrl: markerShadow,
       });
       leafletMap = L.map(mapContainer).setView([editLat || 20, editLng || 77], editLat ? 13 : 4);
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', { attribution: '© OpenStreetMap' }).addTo(leafletMap);
@@ -218,7 +221,8 @@
           {formatDayDate(photo.mtime)}, {formatTime(photo.mtime)}{zone ? ` · ${zone}` : ''}
           <button class="edit-icon" aria-label="Edit date" on:click={() => {
             isEditingDate = true;
-            editDateValue = new Date(photo.mtime * 1000 - (new Date().getTimezoneOffset() * 60000)).toISOString().slice(0, 16);
+            const taken = new Date(photo.mtime * 1000);
+            editDateValue = new Date(taken.getTime() - taken.getTimezoneOffset() * 60000).toISOString().slice(0, 16);
           }}>
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
           </button>

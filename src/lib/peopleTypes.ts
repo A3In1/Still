@@ -1,5 +1,4 @@
-// People page data layer: shared types, Tauri calls with fallbacks to the legacy commands,
-// and small per-viewer preferences kept in localStorage.
+// People page data layer: shared types, Tauri calls, and small per-viewer preferences kept in localStorage.
 import { invoke } from '@tauri-apps/api/core';
 
 export type FaceRef = {
@@ -14,7 +13,7 @@ export type FaceRef = {
   photo_width: number | null;
   photo_height: number | null;
   quality: number | null;
-  /** Only set by the legacy fallback (stored crop). */
+  /** Stored crop, when the backend has one. */
   thumbnail_b64?: string | null;
 };
 
@@ -55,7 +54,7 @@ export type ReviewFace = {
 
 export type MergeSuggestion = { a_id: number; a_name: string; b_id: number; b_name: string; score: number };
 
-/** Legacy FaceRecord returned by get_faces_by_person / get_uncertain_faces. */
+/** FaceRecord returned by get_faces_by_person. */
 export type PersonFace = {
   id: number;
   photo_id: number;
@@ -69,92 +68,26 @@ export type PersonFace = {
   thumbnail_b64?: string | null;
 };
 
-type LegacyPerson = {
-  id: number;
-  name: string;
-  face_count: number;
-  sample_photo_path: string | null;
-  sample_bbox: string | null;
-  sample_frame_ms?: number | null;
-  sample_frame_source?: string | null;
-  sample_revision?: string | null;
-  sample_thumbnail_b64?: string | null;
-};
-
 export type FaceStatus = { running: boolean; processed: number; failed: number; message: string };
 
-// Remember which new commands are missing so we don't retry a failing call on every refresh.
-const missing = new Set<string>();
-async function tryNew<T>(command: string, args: Record<string, unknown>, fallback: () => Promise<T>): Promise<T> {
-  if (!missing.has(command)) {
-    try {
-      return await invoke<T>(command, args);
-    } catch (e) {
-      const message = String(e);
-      // Only treat "command not found"-style failures as permanent; real errors still surface via the fallback.
-      if (/not found|unknown command|not allowed|missing/i.test(message)) missing.add(command);
-      console.warn(`${command} failed, using fallback:`, message);
-    }
-  }
-  return fallback();
+export function loadPeopleCards(): Promise<PersonCard[]> {
+  return invoke<PersonCard[]>('get_people_cards');
 }
 
-const AUTO_NAME = /^Person #/;
-
-export async function loadPeopleCards(): Promise<PersonCard[]> {
-  return tryNew<PersonCard[]>('get_people_cards', {}, async () => {
-    const legacy = await invoke<LegacyPerson[]>('get_people');
-    return legacy.map(p => ({
-      id: p.id,
-      name: p.name,
-      user_named: !AUTO_NAME.test(p.name),
-      photo_count: p.face_count,
-      latest_taken_at: null,
-      context: [],
-      cover: p.sample_photo_path && p.sample_bbox ? {
-        face_id: 0, photo_id: 0, photo_path: p.sample_photo_path, bbox: p.sample_bbox,
-        revision: p.sample_revision || '', frame_ms: p.sample_frame_ms ?? null, frame_source: p.sample_frame_source ?? null,
-        photo_width: null, photo_height: null, quality: null, thumbnail_b64: p.sample_thumbnail_b64 ?? null
-      } : null
-    }));
-  });
+export function loadReviewFaces(personId: number | null, limit: number): Promise<ReviewFace[]> {
+  return invoke<ReviewFace[]>('get_review_faces', { personId, limit });
 }
 
-function fromLegacyFace(f: PersonFace, names: Map<number, string>): ReviewFace {
-  return {
-    face_id: f.id, photo_id: f.photo_id, photo_path: f.photo_path, bbox: f.bbox, revision: f.source_revision,
-    frame_ms: f.frame_ms ?? null, frame_source: f.frame_source ?? null, person_id: f.person_id,
-    person_name: f.person_id != null ? names.get(f.person_id) ?? null : null, score: f.confidence, margin: f.confidence
-  };
+export function batchReview(personId: number, confirm: number[], reject: number[]): Promise<void> {
+  return invoke('batch_review_faces', { personId, confirm, reject });
 }
 
-export async function loadReviewFaces(personId: number | null, limit: number, names: Map<number, string>): Promise<ReviewFace[]> {
-  return tryNew<ReviewFace[]>('get_review_faces', { personId, limit }, async () => {
-    const legacy = await invoke<PersonFace[]>('get_uncertain_faces');
-    return legacy
-      .filter(f => personId == null || f.person_id === personId)
-      .slice(0, limit)
-      .map(f => fromLegacyFace(f, names));
-  });
+export function mergePeople(sourceId: number, targetId: number): Promise<void> {
+  return invoke('merge_people', { sourceId, targetId });
 }
 
-export async function batchReview(personId: number, confirm: number[], reject: number[]): Promise<void> {
-  return tryNew<void>('batch_review_faces', { personId, confirm, reject }, async () => {
-    for (const faceId of confirm) await invoke('confirm_face', { faceId, personId });
-    for (const faceId of reject) await invoke('reject_face', { faceId, personId });
-  });
-}
-
-export async function mergePeople(sourceId: number, targetId: number): Promise<void> {
-  return tryNew<void>('merge_people', { sourceId, targetId }, async () => {
-    // Legacy fallback: confirm every face of the source as the target person.
-    const faces = await invoke<PersonFace[]>('get_faces_by_person', { personId: sourceId });
-    for (const face of faces) await invoke('assign_face', { faceId: face.id, personId: targetId, newName: null });
-  });
-}
-
-export async function loadMergeSuggestions(limit: number): Promise<MergeSuggestion[]> {
-  return tryNew<MergeSuggestion[]>('get_merge_suggestions', { limit }, async () => []);
+export function loadMergeSuggestions(limit: number): Promise<MergeSuggestion[]> {
+  return invoke<MergeSuggestion[]>('get_merge_suggestions', { limit });
 }
 
 export function renamePerson(personId: number, newName: string): Promise<void> {

@@ -24,7 +24,6 @@
   let error = '';
   let reviewedTotal = 0;
 
-  $: names = new Map(people.map(p => [p.id, p.name]));
   $: currentId = queue[index] ?? null;
   $: current = currentId != null ? people.find(p => p.id === currentId) ?? null : null;
   $: currentName = current?.name ?? faces[0]?.person_name ?? 'this person';
@@ -36,7 +35,7 @@
     try {
       if (personId != null) queue = [personId];
       else {
-        const all = await loadReviewFaces(null, 300, names);
+        const all = await loadReviewFaces(null, 300);
         const order: number[] = [];
         for (const face of all) if (face.person_id != null && !order.includes(face.person_id)) order.push(face.person_id);
         queue = order;
@@ -52,7 +51,7 @@
     const id = queue[index];
     if (id == null) { loading = false; return; }
     try {
-      const result = await loadReviewFaces(id, PAGE, names);
+      const result = await loadReviewFaces(id, PAGE);
       if (queue[index] !== id) return;
       faces = result.filter(f => f.person_id === id);
       selected = new Set(faces.map(f => f.face_id));

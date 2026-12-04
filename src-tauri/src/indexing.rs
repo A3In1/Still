@@ -9,7 +9,8 @@ use std::{
 };
 
 // 4: re-parse once so existing files get photos.projection (360° detection).
-pub const PARSER_VERSION: i64 = 4;
+// 5: EXIF dates are read at all (the kamadak display format was never parsed) and as local time, not UTC.
+pub const PARSER_VERSION: i64 = 5;
 /// Bump when project() copies new columns; every folder is then projected in full once.
 // 5: stack_id/stack_role (stacks.rs).
 const PROJECTION: i64 = 5;
@@ -23,6 +24,7 @@ pub struct Indexer {
     pub cache_dir: PathBuf,
     pub data_dir: PathBuf,
     pub gate: Mutex<()>,
+    settings: Mutex<Connection>,
 }
 
 #[derive(Default, Serialize, Debug)]
@@ -265,24 +267,26 @@ impl Indexer {
     pub fn new(data_dir: PathBuf, cache_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&data_dir).map_err(err)?;
         std::fs::create_dir_all(cache_dir.join(scanner::THUMB_DIR)).map_err(err)?;
-        let legacy = [cache_dir.join("thumbnails"), cache_dir.join("thumbs-v3")];
+        let legacy = [cache_dir.join("thumbnails"), cache_dir.join("thumbs-v3"), cache_dir.join("thumbs-v4")];
         std::thread::spawn(move || {
             for directory in legacy {
                 let _ = std::fs::remove_dir_all(directory);
             }
         });
-        let this = Self {
-            data_dir,
-            cache_dir,
-            gate: Mutex::new(()),
-        };
-        let settings = this.settings()?;
+        let settings = Connection::open(data_dir.join("settings.db")).map_err(err)?;
+        settings.busy_timeout(Duration::from_secs(5)).map_err(err)?;
         settings.execute_batch("CREATE TABLE IF NOT EXISTS roots(path TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS pending_names(person_uuid TEXT PRIMARY KEY, name TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS pending_faces(face_uuid TEXT PRIMARY KEY, folder TEXT NOT NULL,
                 person_uuid TEXT NOT NULL, name TEXT NOT NULL, rejected INTEGER NOT NULL);
-            CREATE TABLE IF NOT EXISTS hidden_people(person_uuid TEXT PRIMARY KEY);") .map_err(err)?;
-        Ok(this)
+            CREATE TABLE IF NOT EXISTS hidden_people(person_uuid TEXT PRIMARY KEY);
+            CREATE INDEX IF NOT EXISTS pending_faces_folder ON pending_faces(folder);") .map_err(err)?;
+        Ok(Self {
+            data_dir,
+            cache_dir,
+            gate: Mutex::new(()),
+            settings: Mutex::new(settings),
+        })
     }
     /// People the user hid from People, by portable id (stable across regrouping, unlike catalog ids).
     pub fn hidden_people(&self) -> Result<std::collections::HashSet<String>> {
@@ -296,11 +300,8 @@ impl Indexer {
         self.settings()?.execute(sql, [person_uuid]).map_err(err)?;
         Ok(())
     }
-    fn settings(&self) -> Result<Connection> {
-        let c = Connection::open(self.data_dir.join("settings.db")).map_err(err)?;
-        c.busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(err)?;
-        Ok(c)
+    fn settings(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.settings.lock().map_err(err)
     }
     pub fn roots(&self) -> Result<Vec<String>> {
         self.settings()?
@@ -729,8 +730,8 @@ impl Indexer {
                     }
                 }
                 let kind = crate::media::decode::sniff(&path);
+                // An unreadable file is reported but must not block cleanup of deleted files.
                 let Some((mut record, rich)) = scanner::parse_single_file(&path, kind) else {
-                    complete = false;
                     report
                         .errors
                         .push(format!("Could not index {}", path.display()));
@@ -820,7 +821,7 @@ impl Indexer {
                 )
                 .map_err(err)?;
         }
-        local.execute("UPDATE faces SET assignment_source='user_named_group' WHERE assignment_source IN ('cluster','automatic') AND person_id IN (SELECT id FROM people WHERE user_named=1) AND assignment_source='cluster'",[]).map_err(err)?;
+        local.execute("UPDATE faces SET assignment_source='user_named_group' WHERE assignment_source='cluster' AND person_id IN (SELECT id FROM people WHERE user_named=1)",[]).map_err(err)?;
         let edits: Vec<(String, String, String, bool)> = settings
             .prepare(
                 "SELECT face_uuid,person_uuid,name,rejected FROM pending_faces WHERE folder=?1",
@@ -883,15 +884,6 @@ impl Indexer {
             &[&id],
         )
     }
-    pub fn review_face(
-        &self,
-        catalog: &mut Connection,
-        face: i64,
-        person: i64,
-        rejected: bool,
-    ) -> Result<()> {
-        self.review_faces(catalog, &[(face, person, rejected)])
-    }
     /// Records every review first, then replays and projects each touched folder once.
     pub fn review_faces(&self, catalog: &mut Connection, reviews: &[(i64, i64, bool)]) -> Result<()> {
         let mut folders = std::collections::BTreeSet::new();
@@ -927,5 +919,52 @@ impl Indexer {
         }
         self.settings()?.execute("INSERT INTO pending_faces VALUES(?1,?2,?3,?4,?5) ON CONFLICT(face_uuid) DO UPDATE SET folder=excluded.folder,person_uuid=excluded.person_uuid,name=excluded.name,rejected=excluded.rejected",params![uuid,folder,person_uuid,name,rejected]).map_err(err)?;
         Ok(folder)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scan_reads_exif_as_local_time_and_drops_deleted_files() {
+        let base = std::env::temp_dir().join(format!("still-index-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("photos");
+        std::fs::create_dir_all(&root).unwrap();
+        for name in ["a.jpg", "b.jpg"] {
+            image::RgbImage::from_pixel(8, 8, image::Rgb([200, 100, 50]))
+                .save(root.join(name))
+                .unwrap();
+        }
+        let a = root.join("a.jpg");
+        scanner::update_metadata(a.to_str().unwrap(), Some("2024-06-15T22:00".into()), None, None).unwrap();
+
+        let indexer = Indexer::new(base.join("data"), base.join("cache")).unwrap();
+        let conn = db::init_db(base.join("cache/catalog.db").to_str().unwrap()).unwrap();
+        prepare_search(&conn).unwrap();
+        let catalog = Mutex::new(Some(conn));
+        let root = std::fs::canonicalize(&root).unwrap();
+        let report = indexer.scan(&root, &catalog, |_| {});
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+
+        let available = |c: &Connection| -> i64 {
+            c.query_row("SELECT COUNT(*) FROM photos WHERE available=1", [], |r| r.get(0)).unwrap()
+        };
+        {
+            let guard = catalog.lock().unwrap();
+            let c = guard.as_ref().unwrap();
+            assert_eq!(available(c), 2);
+            let taken: i64 = c
+                .query_row("SELECT taken_at FROM photos WHERE path LIKE '%/a.jpg'", [], |r| r.get(0))
+                .unwrap();
+            let wall = chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap().and_hms_opt(22, 0, 0).unwrap();
+            assert_eq!(Some(taken), scanner::local_timestamp(wall), "EXIF time is local wall-clock time");
+        }
+
+        std::fs::remove_file(root.join("b.jpg")).unwrap();
+        indexer.scan(&root, &catalog, |_| {});
+        assert_eq!(available(catalog.lock().unwrap().as_ref().unwrap()), 1);
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

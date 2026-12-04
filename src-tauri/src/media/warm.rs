@@ -10,16 +10,16 @@ use tauri::{Emitter, Manager};
 
 const BATCH: usize = 64;
 
-lazy_static::lazy_static! {
-    /// Background previews get two low-priority threads instead of every core, so indexing a
-    /// large library does not pin the CPU. Previews requested by scrolling are not limited by this.
-    static ref POOL: rayon::ThreadPool = rayon::ThreadPoolBuilder::new()
+/// Background previews get two low-priority threads instead of every core, so indexing a
+/// large library does not pin the CPU. Previews requested by scrolling are not limited by this.
+static POOL: std::sync::LazyLock<rayon::ThreadPool> = std::sync::LazyLock::new(|| {
+    rayon::ThreadPoolBuilder::new()
         .num_threads(2)
         .thread_name(|i| format!("preview-warm-{i}"))
         .start_handler(|_| super::cache::low_priority_thread())
         .build()
-        .expect("preview thread pool");
-}
+        .expect("preview thread pool")
+});
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
 

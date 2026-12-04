@@ -117,7 +117,8 @@ pub(crate) fn reconcile(app: &tauri::AppHandle, path: &std::path::Path) -> index
         "index_status",
         serde_json::json!({"path":path.to_string_lossy(),"errors":report.errors}),
     );
-    if report.folders_refreshed > 0 || report.missing > 0 || !report.errors.is_empty() {
+    // Errors reach the UI through index_status; they need no timeline reload.
+    if report.folders_refreshed > 0 || report.missing > 0 {
         let _ = app.emit("index_updated", &report);
     }
     face_worker::schedule(app);
@@ -134,7 +135,6 @@ async fn start_scan(path: String, app: tauri::AppHandle) -> Result<indexing::Sca
         .map_err(|e| e.to_string())
 }
 
-#[tauri::command]
 fn start_watcher(path: String, app: tauri::AppHandle) -> Result<(), String> {
     let state = app.state::<AppState>();
     let root = match state.indexer.register(&path) {
@@ -175,6 +175,7 @@ fn start_watcher(path: String, app: tauri::AppHandle) -> Result<(), String> {
             None
         }
     };
+    let poll_ticks = if watcher.is_some() { 900 } else { 30 };
     let stop = Arc::new(AtomicBool::new(false));
     watchers.insert(
         key,
@@ -193,7 +194,9 @@ fn start_watcher(path: String, app: tauri::AppHandle) -> Result<(), String> {
                 break;
             }
             ticks += 1;
-            if dirty.swap(false, Ordering::AcqRel) || ticks >= 30 {
+            // FSEvents reports changes; the timed full pass is a fallback for when it could not start
+            // (every minute) and a safety net for missed events (every 30 minutes).
+            if dirty.swap(false, Ordering::AcqRel) || ticks >= poll_ticks {
                 ticks = 0;
                 reconcile(&handle, &root);
             }
@@ -375,34 +378,40 @@ fn get_photos(
     } else {
         (lng - dlng, lng + dlng)
     };
-    let mut stmt = conn
-        .prepare(&format!("SELECT id, lat, lng, {text} FROM photos WHERE {LIBRARY}
-            AND ({text} OR (lat BETWEEN ?2 AND ?3 AND lng BETWEEN ?4 AND ?5)) {TIMELINE}"))
-        .map_err(|e| e.to_string())?;
-    let ids = stmt
-        .query_map(
-            rusqlite::params![fts, lat - dlat, lat + dlat, west, east],
-            |r| {
-                Ok((
-                    r.get::<_, i64>(0)?,
-                    r.get::<_, Option<f64>>(1)?,
-                    r.get::<_, Option<f64>>(2)?,
-                    r.get::<_, bool>(3)?,
-                ))
-            },
-        )
-        .map_err(|e| e.to_string())?
-        .filter_map(|r| match r {
-            Ok((id, Some(a), Some(b), text)) if text || haversine(lat, lng, a, b) < 50.0 => {
-                Some(Ok(id))
-            }
-            Ok((id, _, _, true)) => Some(Ok(id)),
-            Ok(_) => None,
-            Err(e) => Some(Err(e.to_string())),
-        })
-        .skip(offset)
-        .take(limit)
-        .collect::<Result<Vec<i64>, String>>()?;
+    // A new search (offset 0) computes the full id list once; later pages slice it from memory.
+    static GEO: Mutex<Option<(String, Vec<i64>)>> = Mutex::new(None);
+    let mut geo = GEO.lock().unwrap();
+    if offset == 0 || geo.as_ref().map(|g| &g.0) != Some(&query_str) {
+        let mut stmt = conn
+            .prepare(&format!("SELECT id, lat, lng, {text} FROM photos WHERE {LIBRARY}
+                AND ({text} OR (lat BETWEEN ?2 AND ?3 AND lng BETWEEN ?4 AND ?5)) {TIMELINE}"))
+            .map_err(|e| e.to_string())?;
+        let all = stmt
+            .query_map(
+                rusqlite::params![fts, lat - dlat, lat + dlat, west, east],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, Option<f64>>(1)?,
+                        r.get::<_, Option<f64>>(2)?,
+                        r.get::<_, bool>(3)?,
+                    ))
+                },
+            )
+            .map_err(|e| e.to_string())?
+            .filter_map(|r| match r {
+                Ok((id, Some(a), Some(b), text)) if text || haversine(lat, lng, a, b) < 50.0 => {
+                    Some(Ok(id))
+                }
+                Ok((id, _, _, true)) => Some(Ok(id)),
+                Ok(_) => None,
+                Err(e) => Some(Err(e.to_string())),
+            })
+            .collect::<Result<Vec<i64>, String>>()?;
+        *geo = Some((query_str.clone(), all));
+    }
+    let ids: Vec<i64> = geo.as_ref().map_or(&[][..], |g| &g.1[..]).iter().skip(offset).take(limit).copied().collect();
+    drop(geo);
     if ids.is_empty() {
         return Ok(Vec::new());
     }
@@ -776,12 +785,6 @@ async fn get_thumbnail(path: String, state: State<'_, AppState>) -> Result<Strin
     Ok(thumbnail.path)
 }
 
-/// Returns a file:// URI for the original file (used for full-res lightbox and video playback).
-#[tauri::command]
-fn get_file_uri(path: String) -> Result<String, String> {
-    Ok(format!("asset://localhost/{}", urlencoding::encode(&path)))
-}
-
 #[tauri::command]
 async fn get_face_thumbnail(
     path: String,
@@ -862,11 +865,6 @@ async fn get_face_thumbnail(
 }
 
 #[tauri::command]
-fn get_image_metadata(path: String) -> Result<scanner::ImageMetadata, String> {
-    scanner::extract_metadata(&path).ok_or_else(|| "Failed to extract metadata".to_string())
-}
-
-#[tauri::command]
 async fn update_image_metadata(
     path: String,
     new_date: Option<String>,
@@ -896,7 +894,7 @@ async fn update_image_metadata(
             local
                 .execute(
                     "UPDATE photos SET taken_at=?1 WHERE path=?2",
-                    rusqlite::params![dt.and_utc().timestamp(), filename],
+                    rusqlite::params![scanner::local_timestamp(dt).ok_or("Date does not exist in this time zone")?, filename],
                 )
                 .map_err(|e| e.to_string())?;
         }
@@ -989,30 +987,6 @@ async fn rename_image(
     .map_err(|e| e.to_string())?
 }
 
-#[tauri::command]
-async fn delete_photo(
-    path: String,
-    delete_from_disk: bool,
-    app: tauri::AppHandle,
-) -> Result<(), String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        let state = app.state::<AppState>();
-        let _guard = state.indexer.gate.lock().unwrap();
-        let p = std::path::Path::new(&path);
-        let dir = p.parent().ok_or("Invalid path")?;
-        let local = indexing::open_folder(dir)?;
-        let tx = local.unchecked_transaction().map_err(|e| e.to_string())?;
-        remove_photo(&tx, dir, &p.file_name().unwrap().to_string_lossy(), delete_from_disk)?;
-        tx.commit().map_err(|e| e.to_string())?;
-        if let Some(c) = state.db_conn.lock().unwrap().as_mut() {
-            state.indexer.project(c, dir)?;
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 /// Removes a photo and its paired partner from the folder index (and disk); the caller wraps it in a transaction.
 /// `name` is relative to `dir`.
 pub(crate) fn remove_photo(local: &Connection, dir: &std::path::Path, name: &str, delete_from_disk: bool) -> Result<(), String> {
@@ -1044,7 +1018,6 @@ pub fn run() {
                 responder.respond(media::protocol::motion(&app, request))
             });
         })
-        .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -1076,9 +1049,16 @@ pub fn run() {
                 thumbnail_gate: Arc::new(media::cache::Pool::default()),
             });
             let handle = app.handle().clone();
-            std::thread::spawn(move || loop {
+            std::thread::spawn(move || for minute in 0u64.. {
                 std::thread::sleep(std::time::Duration::from_secs(60));
                 let state = handle.state::<AppState>();
+                if minute % (24 * 60) == 0 {
+                    media::cache::expire(
+                        &state.indexer.cache_dir,
+                        &[scanner::THUMB_DIR, "face-crops"],
+                        std::time::Duration::from_secs(90 * 24 * 3600),
+                    );
+                }
                 let gb = std::fs::read(state.indexer.data_dir.join("media-settings.json"))
                     .ok()
                     .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
@@ -1096,7 +1076,6 @@ pub fn run() {
             initialize_indexing,
             get_indexed_folders,
             get_photo_count,
-            start_watcher,
             get_photos,
             get_photos_after,
             get_timeline_summary,
@@ -1115,12 +1094,9 @@ pub fn run() {
             media::video::render_live_effect,
             media::video::get_anim_preview,
             media::video::export_live,
-            get_file_uri,
             get_face_thumbnail,
-            get_image_metadata,
             update_image_metadata,
             rename_image,
-            delete_photo,
             bulk::get_collection,
             stacks::get_stack,
             stacks::set_stack_cover,
@@ -1135,13 +1111,8 @@ pub fn run() {
             edit::export_photos,
             edit::cancel_export,
             edit::edit_photos,
-            people::get_people,
             people::get_faces_by_person,
             people::rename_person,
-            people::get_uncertain_faces,
-            people::confirm_face,
-            people::assign_face,
-            people::reject_face,
             people::get_people_cards,
             people::get_review_faces,
             people::batch_review_faces,

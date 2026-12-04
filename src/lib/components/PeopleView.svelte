@@ -89,8 +89,7 @@
     finally { loadingCards = false; }
   }
   async function loadExtras() {
-    const names = new Map(cards.map(c => [c.id, c.name]));
-    try { reviewCount = (await loadReviewFaces(null, 200, names)).filter(f => f.person_id != null).length; } catch (e) { console.warn(e); }
+    try { reviewCount = (await loadReviewFaces(null, 200)).filter(f => f.person_id != null).length; } catch (e) { console.warn(e); }
     try { suggestions = await loadMergeSuggestions(10); } catch (e) { console.warn(e); }
   }
   async function refreshAll() {

@@ -7,8 +7,13 @@ use std::time::SystemTime;
 
 use crate::db::MediaRecord;
 
-lazy_static::lazy_static! {
-    pub static ref GEOCODER: ReverseGeocoder = ReverseGeocoder::new();
+pub static GEOCODER: std::sync::LazyLock<ReverseGeocoder> = std::sync::LazyLock::new(ReverseGeocoder::new);
+
+/// EXIF capture times are local wall-clock time with no zone; read them in the Mac's zone,
+/// the same zone the timeline and date editor display in.
+pub fn local_timestamp(naive: chrono::NaiveDateTime) -> Option<i64> {
+    use chrono::TimeZone;
+    chrono::Local.from_local_datetime(&naive).earliest().map(|d| d.timestamp())
 }
 
 const PHOTO_EXTS: &[&str] = &[
@@ -19,7 +24,7 @@ const PHOTO_EXTS: &[&str] = &[
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "avi", "mkv", "webm", "m4v", "3gp", "ts"];
 const THUMB_SIZE: u32 = 512;
 /// Versioned independently of face inputs because preview decoding may change.
-pub const THUMB_DIR: &str = "thumbs-v4";
+pub const THUMB_DIR: &str = "thumbs-v5";
 const THUMB_QUALITY: f32 = 78.0;
 pub const THUMB_VERSION: &str = "thumb-webp512-v4";
 
@@ -70,7 +75,7 @@ pub fn face_cache_path(
     cache: &std::path::Path,
 ) -> std::path::PathBuf {
     use std::hash::{Hash, Hasher};
-    let mut hash = std::collections::hash_map::DefaultHasher::new();
+    let mut hash = xxhash_rust::xxh3::Xxh3::new();
     path.hash(&mut hash);
     bbox.hash(&mut hash);
     if matches!(
@@ -90,17 +95,6 @@ pub fn face_cache_path(
         meta.modified().ok().hash(&mut hash);
     }
     cache.join(format!("{:x}.jpg", hash.finish()))
-}
-
-#[derive(serde::Serialize)]
-pub struct ImageMetadata {
-    pub file_name: String,
-    pub file_size: u64,
-    pub width: Option<u32>,
-    pub height: Option<u32>,
-    pub datetime: Option<String>,
-    pub lat: Option<f64>,
-    pub lng: Option<f64>,
 }
 
 /// Generate a thumbnail for a photo and save it to the cache dir.
@@ -236,66 +230,6 @@ fn finish_video_thumb(frame: &std::path::Path, thumb_path: &std::path::Path) -> 
     })
 }
 
-pub fn extract_metadata(path: &str) -> Option<ImageMetadata> {
-    let p = std::path::Path::new(path);
-    let file_name = p.file_name()?.to_string_lossy().to_string();
-    let metadata = std::fs::metadata(p).ok()?;
-    let file_size = metadata.len();
-
-    let mut width = None;
-    let mut height = None;
-    let mut datetime = None;
-    let mut lat = None;
-    let mut lng = None;
-
-    if let Ok(file) = std::fs::File::open(p) {
-        let mut bufreader = std::io::BufReader::new(file);
-        let exifreader = ExifReader::new();
-        if let Ok(exif) = exifreader.read_from_container(&mut bufreader) {
-            if let Some(w) = exif.get_field(Tag::PixelXDimension, In::PRIMARY) {
-                width = w.value.get_uint(0);
-            } else if let Some(w) = exif.get_field(Tag::ImageWidth, In::PRIMARY) {
-                width = w.value.get_uint(0);
-            }
-            if let Some(h) = exif.get_field(Tag::PixelYDimension, In::PRIMARY) {
-                height = h.value.get_uint(0);
-            } else if let Some(h) = exif.get_field(Tag::ImageLength, In::PRIMARY) {
-                height = h.value.get_uint(0);
-            }
-            if let Some(dt) = exif.get_field(Tag::DateTimeOriginal, In::PRIMARY) {
-                datetime = Some(dt.value.display_as(dt.tag).to_string().replace("\"", ""));
-            } else if let Some(dt) = exif.get_field(Tag::DateTime, In::PRIMARY) {
-                datetime = Some(dt.value.display_as(dt.tag).to_string().replace("\"", ""));
-            }
-            if let (Some(lat_f), Some(lng_f)) = (
-                exif.get_field(Tag::GPSLatitude, In::PRIMARY),
-                exif.get_field(Tag::GPSLongitude, In::PRIMARY),
-            ) {
-                let lat_ref_str = exif
-                    .get_field(Tag::GPSLatitudeRef, In::PRIMARY)
-                    .map(|r| r.value.display_as(r.tag).to_string())
-                    .unwrap_or_default();
-                let lng_ref_str = exif
-                    .get_field(Tag::GPSLongitudeRef, In::PRIMARY)
-                    .map(|r| r.value.display_as(r.tag).to_string())
-                    .unwrap_or_default();
-                lat = convert_gps(&lat_f.value, &lat_ref_str);
-                lng = convert_gps(&lng_f.value, &lng_ref_str);
-            }
-        }
-    }
-
-    Some(ImageMetadata {
-        file_name,
-        file_size,
-        width,
-        height,
-        datetime,
-        lat,
-        lng,
-    })
-}
-
 fn convert_to_dms(mut decimal: f64) -> Vec<uR64> {
     decimal = decimal.abs();
     let degrees = decimal.floor();
@@ -412,11 +346,11 @@ pub fn parse_single_file(
                 exif_date = dt_field.is_some();
                 if let Some(dt) = dt_field {
                     let s = dt.value.display_as(dt.tag).to_string().replace("\"", "");
-                    // Format: "2024:06:15 14:30:00"
-                    if let Ok(parsed) =
-                        chrono::NaiveDateTime::parse_from_str(&s, "%Y:%m:%d %H:%M:%S")
+                    // kamadak-exif displays "2024-06-15 14:30:00"; the raw EXIF form is "2024:06:15 14:30:00".
+                    if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S")
+                        .or_else(|_| chrono::NaiveDateTime::parse_from_str(&s, "%Y:%m:%d %H:%M:%S"))
                     {
-                        taken_at = Some(parsed.and_utc().timestamp());
+                        taken_at = local_timestamp(parsed);
                     }
                 }
 
@@ -451,7 +385,7 @@ pub fn parse_single_file(
             if let Some(Ok(parsed)) = rich.exif_datetime.as_deref().map(|s| {
                 chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y:%m:%d %H:%M:%S")
             }) {
-                taken_at = Some(parsed.and_utc().timestamp());
+                taken_at = local_timestamp(parsed);
             }
         }
         let thumb_path = None; // Preview decoding is lazy and independent of metadata indexing.
@@ -537,9 +471,8 @@ pub fn thumbnail_cache_path(
 ) -> Option<std::path::PathBuf> {
     let stem = path.file_stem()?.to_string_lossy();
     let hash = {
-        use std::collections::hash_map::DefaultHasher;
         use std::hash::{Hash, Hasher};
-        let mut h = DefaultHasher::new();
+        let mut h = xxhash_rust::xxh3::Xxh3::new();
         path.to_string_lossy().hash(&mut h);
         THUMB_VERSION.hash(&mut h);
         let meta = std::fs::metadata(path).ok()?;

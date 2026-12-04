@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::HashMap,
     io::{Read, Seek, SeekFrom},
     path::Path,
 };
@@ -158,36 +159,50 @@ pub fn pair(conn: &rusqlite::Connection) -> Result<(), String> {
     tx.execute_batch("UPDATE photos SET paired_id=NULL,pair_role=NULL,media_subtype=CASE WHEN media_type='video' THEN 'video' WHEN motion_offset IS NOT NULL THEN 'motion_embedded' WHEN frame_count>1 THEN 'animated' ELSE 'still' END
         WHERE paired_id IS NOT NULL AND (available=0 OR excluded=1 OR NOT EXISTS(SELECT 1 FROM photos q WHERE q.id=photos.paired_id AND q.available=1 AND q.excluded=photos.excluded AND q.paired_id=photos.id AND (photos.content_id IS NULL OR q.content_id IS NULL OR photos.content_id=q.content_id)));").map_err(|e|e.to_string())?;
     let rows:Vec<(i64,String,String,Option<String>,i64,Option<i64>)> = tx.prepare("SELECT id,path,media_type,content_id,COALESCE(taken_at,mtime),anim_duration_ms FROM photos WHERE available=1 AND excluded=0 AND paired_id IS NULL AND media_subtype IN ('still','video') ORDER BY id").map_err(|e|e.to_string())?.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).map_err(|e|e.to_string())?.collect::<rusqlite::Result<_>>().map_err(|e|e.to_string())?;
+    type Row = (i64, String, String, Option<String>, i64, Option<i64>);
+    let stem = |p: &str| Path::new(p).file_stem().unwrap_or_default().to_string_lossy().to_ascii_lowercase();
+    // Index candidates once; matching every still against every video was O(stills × videos).
+    let mut movs_by_content: HashMap<&str, Vec<&Row>> = HashMap::new();
+    let mut movs_by_stem: HashMap<String, Vec<&Row>> = HashMap::new();
+    let mut photos_by_content: HashMap<&str, usize> = HashMap::new();
+    let mut photos_by_stem: HashMap<String, Vec<&Row>> = HashMap::new();
+    for r in &rows {
+        if r.2 == "photo" {
+            if let Some(c) = &r.3 {
+                *photos_by_content.entry(c).or_default() += 1;
+            }
+            photos_by_stem.entry(stem(&r.1)).or_default().push(r);
+        } else if r.2 == "video" && Path::new(&r.1).extension().is_some_and(|e| e.eq_ignore_ascii_case("mov")) {
+            if let Some(c) = &r.3 {
+                movs_by_content.entry(c).or_default().push(r);
+            }
+            movs_by_stem.entry(stem(&r.1)).or_default().push(r);
+        }
+    }
     let mut used = std::collections::HashSet::new();
     for strong in [true, false] {
         for still in rows.iter().filter(|r| r.2 == "photo") {
             if used.contains(&still.0) {
                 continue;
             }
-            let matches: Vec<_> = rows
-                .iter()
+            let candidates = if strong {
+                match still.3.as_deref().filter(|c| !c.is_empty()) {
+                    Some(c) => movs_by_content.get(c),
+                    None => continue,
+                }
+            } else {
+                movs_by_stem.get(&stem(&still.1))
+            };
+            let matches: Vec<&Row> = candidates
+                .into_iter()
+                .flatten()
+                .copied()
                 .filter(|m| {
-                    m.2 == "video"
-                        && !used.contains(&m.0)
-                        && Path::new(&m.1)
-                            .extension()
-                            .map(|s| s.eq_ignore_ascii_case("mov"))
-                            .unwrap_or(false)
-                })
-                .filter(|m| {
-                    if strong {
-                        still.3.as_ref().filter(|s| !s.is_empty()).is_some() && still.3 == m.3
-                    } else {
-                        (still.3.is_none() || m.3.is_none())
-                            && m.5.map(|d| d > 0 && d <= 4000).unwrap_or(false)
-                            && (still.4 - m.4).abs() <= 3
-                            && Path::new(&still.1)
-                                .file_stem()
-                                .unwrap_or_default()
-                                .eq_ignore_ascii_case(
-                                    Path::new(&m.1).file_stem().unwrap_or_default(),
-                                )
-                    }
+                    !used.contains(&m.0)
+                        && (strong
+                            || ((still.3.is_none() || m.3.is_none())
+                                && m.5.is_some_and(|d| d > 0 && d <= 4000)
+                                && (still.4 - m.4).abs() <= 3))
                 })
                 .collect();
             if matches.len() != 1 {
@@ -195,32 +210,15 @@ pub fn pair(conn: &rusqlite::Connection) -> Result<(), String> {
             }
             let motion = matches[0];
             if !strong
-                && rows
-                    .iter()
-                    .filter(|r| {
-                        r.2 == "photo"
-                            && Path::new(&r.1)
-                                .file_stem()
-                                .unwrap_or_default()
-                                .eq_ignore_ascii_case(
-                                    Path::new(&motion.1).file_stem().unwrap_or_default(),
-                                )
-                            && (r.4 - motion.4).abs() <= 3
-                    })
-                    .count()
+                && photos_by_stem
+                    .get(&stem(&motion.1))
+                    .map_or(0, |v| v.iter().filter(|r| (r.4 - motion.4).abs() <= 3).count())
                     != 1
             {
                 continue;
             }
-
             // Ambiguous content IDs are never paired by enumeration order.
-            if strong
-                && rows
-                    .iter()
-                    .filter(|r| r.2 == "photo" && r.3 == still.3)
-                    .count()
-                    != 1
-            {
+            if strong && photos_by_content.get(still.3.as_deref().unwrap_or_default()).copied() != Some(1) {
                 continue;
             }
             tx.execute("UPDATE photos SET paired_id=?1,pair_role='still',media_subtype='live',anim_duration_ms=?2 WHERE id=?3",params![motion.0,motion.5,still.0]).map_err(|e|e.to_string())?;
@@ -309,5 +307,31 @@ mod tests {
         assert_eq!(super::projection(elem).as_deref(), Some("equirectangular"));
         assert_eq!(super::projection(r#"GPano:ProjectionType="cylindrical""#), None);
         assert_eq!(super::projection("JFIF Exif <x:xmpmeta><rdf:Description tiff:Make=\"Canon\"/></x:xmpmeta>"), None);
+    }
+
+    #[test]
+    fn pair_matches_by_content_id_then_by_stem() {
+        let c = crate::db::init_db(":memory:").unwrap();
+        let add = |path: &str, kind: &str, content: Option<&str>, t: i64, dur: Option<i64>| {
+            c.execute("INSERT INTO photos(path,media_type,content_id,taken_at,anim_duration_ms,media_subtype) VALUES(?1,?2,?3,?4,?5,CASE WHEN ?2='video' THEN 'video' ELSE 'still' END)",
+                rusqlite::params![path, kind, content, t, dur]).unwrap();
+        };
+        add("IMG_1.HEIC", "photo", Some("A"), 100, None);
+        add("clip_a.MOV", "video", Some("A"), 500, Some(3000));
+        add("IMG_2.jpg", "photo", None, 200, None);
+        add("img_2.mov", "video", None, 202, Some(2500));
+        add("IMG_3.jpg", "photo", Some("B"), 300, None);
+        add("IMG_3b.jpg", "photo", Some("B"), 300, None);
+        add("IMG_3.mov", "video", Some("B"), 300, Some(2000));
+        add("IMG_4.jpg", "photo", None, 400, None);
+        add("IMG_4.mov", "video", None, 400, Some(60_000));
+        super::pair(&c).unwrap();
+        let partner = |path: &str| -> Option<String> {
+            c.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id WHERE p.path=?1", [path], |r| r.get(0)).unwrap()
+        };
+        assert_eq!(partner("IMG_1.HEIC").as_deref(), Some("clip_a.MOV"), "same content id");
+        assert_eq!(partner("IMG_2.jpg").as_deref(), Some("img_2.mov"), "same stem, close time");
+        assert_eq!(partner("IMG_3.jpg"), None, "ambiguous content id");
+        assert_eq!(partner("IMG_4.jpg"), None, "too long for a Live Photo");
     }
 }
