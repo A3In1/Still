@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { onDestroy } from 'svelte';
-  import { fade, fly, scale } from 'svelte/transition';
+  import { onDestroy, tick } from 'svelte';
+  import { fade, scale } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
   import { convertFileSrc } from '@tauri-apps/api/core';
+  import { revealItemInDir } from '@tauri-apps/plugin-opener';
   import LiveViewer from './viewers/LiveViewer.svelte';
   import AnimatedViewer from './viewers/AnimatedViewer.svelte';
   import VideoViewer from './viewers/VideoViewer.svelte';
@@ -36,6 +37,16 @@
   const motion = (ms: number) => (reducedMotion ? 0 : ms);
   let showControls = true;
   let controlsTimeout: ReturnType<typeof setTimeout>;
+  let bar: HTMLDivElement;
+  let stage: HTMLDivElement;
+  let moreBtn: HTMLButtonElement;
+  let menu: HTMLDivElement;
+  let menuOpen = false;
+  /** Which edge the pointer is near; that side's arrow shows. */
+  let hoverSide: 'left' | 'right' | null = null;
+  const PANEL_W = 360;
+  // The panel's width grows from 0, so the photo is pushed aside rather than covered.
+  const push = (_: Element) => ({ duration: motion(200), easing: cubicOut, css: (t: number) => `width: ${t * PANEL_W}px` });
 
   // Rendered transform eases toward the target one; input only ever changes the target.
   let zoom = 1;
@@ -61,7 +72,7 @@
   const MAX_ZOOM = 10;
   const EASE_MS = 75;
   // Clicks on these stay in the viewer; anything else (the dark backdrop) closes it.
-  const INSIDE = 'img,video,button,select,input,textarea,label,.info-wrapper,.controls-top,.nav-btn,.toolbar,.strip,.controls,.menu,[role="status"]';
+  const INSIDE = 'img,video,button,select,input,textarea,label,.info-wrapper,.controls-top,.nav-btn,.toolbar,.strip,.controls,.menu,.more-menu,[role="status"]';
 
   /** In the Trash: view only; Restore and Delete replace Favorite and Trash. */
   $: trashed = !!photo.trashed_at;
@@ -194,6 +205,8 @@
     if (wasDrag) return;
     const target = downTarget ?? (e.target as HTMLElement);
     downTarget = null;
+    // A click anywhere outside the open menu only closes the menu.
+    if (menuOpen && !target.closest('.more-menu,.more-btn')) { menuOpen = false; return; }
     if (target.closest(INSIDE)) return;
     onClose();
   }
@@ -201,7 +214,40 @@
   function showControlsTemporarily() {
     showControls = true;
     clearTimeout(controlsTimeout);
-    controlsTimeout = setTimeout(() => { showControls = false; }, 3000);
+    controlsTimeout = setTimeout(() => {
+      // Never hide under an open menu or while keyboard focus is in the bar.
+      if (menuOpen || bar?.contains(document.activeElement)) showControlsTemporarily();
+      else showControls = false;
+    }, 2500);
+  }
+  onDestroy(() => clearTimeout(controlsTimeout));
+
+  function trackPointer(e: MouseEvent) {
+    showControlsTemporarily();
+    if (!stage) return;
+    const r = stage.getBoundingClientRect();
+    const x = e.clientX - r.left;
+    hoverSide = x >= 0 && x < r.width * 0.3 ? 'left' : x <= r.width && x > r.width * 0.7 ? 'right' : null;
+  }
+
+  async function openMenu() {
+    menuOpen = true;
+    await tick();
+    menu?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+  }
+  function closeMenu() { menuOpen = false; moreBtn?.focus(); }
+  function menuAction(run: () => void) { menuOpen = false; run(); }
+  function menuKeys(e: KeyboardEvent) {
+    const items = [...menu.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+    const i = items.indexOf(document.activeElement as HTMLElement);
+    if (e.key === 'ArrowDown') items[(i + 1) % items.length].focus();
+    else if (e.key === 'ArrowUp') items[(i - 1 + items.length) % items.length].focus();
+    else if (e.key === 'Home') items[0].focus();
+    else if (e.key === 'End') items[items.length - 1].focus();
+    else if (e.key === 'Escape') closeMenu();
+    else if (e.key === 'Tab') menuOpen = false;
+    else return;
+    if (e.key !== 'Tab') { e.preventDefault(); e.stopPropagation(); }
   }
 
   async function toggleFavorite() {
@@ -221,6 +267,7 @@
 
 <svelte:window
   on:keydown={(e) => {
+    if (menuOpen) { if (e.key === 'Escape') closeMenu(); return; }
     if (slideshow || editing || exporting || (e.target as HTMLElement).closest?.('input,select,textarea') || e.metaKey || e.ctrlKey || e.altKey) return;
     if (e.key === 'Escape') { if (showInfo) { showInfo = false; } else { onClose(); } }
     else if (e.key === 'ArrowRight') { e.preventDefault(); onNext(); }
@@ -235,53 +282,63 @@
     else if (e.key === '0') { e.preventDefault(); zoomAt(1); }
     showControlsTemporarily();
   }}
-  on:mousemove={showControlsTemporarily}
+  on:mousemove={trackPointer}
 />
 
 <!-- svelte-ignore a11y-click-events-have-key-events -->
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <div class="lightbox" role="dialog" tabindex="-1" aria-modal="true" aria-label="Photo viewer" transition:fade={{ duration: motion(180) }} on:pointerdown|capture={(e) => (downTarget = e.target as HTMLElement)} on:click={handleClick}>
 
-  <!-- Controls overlay -->
-  <div class="controls-top" class:hidden={!showControls}>
-    <button class="ctrl-btn" on:click={onClose} title="Close (Esc)" aria-label="Close">
+  <!-- Photo stage: shrinks when the info panel opens. -->
+  <div class="stage" bind:this={stage}>
+  <!-- svelte-ignore a11y-no-static-element-interactions -->
+  <div class="controls-top" class:hidden={!showControls} bind:this={bar} on:focusin={showControlsTemporarily}>
+    <button class="ctrl-btn" on:click={onClose} title="Back (Esc)" aria-label="Back">
       <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg>
     </button>
     <div class="ctrl-counter">{index + 1} / {total}</div>
     <div class="ctrl-right">
+      <button class="ctrl-btn" class:active={showInfo} on:click={() => showInfo = !showInfo} title="Info (I)" aria-label="Info" aria-pressed={showInfo}>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="11" x2="12" y2="16"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
+      </button>
+      {#if !trashed}
+      <button class="ctrl-btn" on:click={toggleFavorite} title={photo.favorite ? 'Unfavorite (F)' : 'Favorite (F)'} aria-label="Favorite" aria-pressed={!!photo.favorite}>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill={photo.favorite ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>
+      </button>
+      {/if}
       {#if editable}
         <button class="ctrl-btn" on:click={() => editing = true} disabled={!mediaSrc} title="Edit (E)" aria-label="Edit">
           <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><line x1="4" y1="7" x2="20" y2="7"/><line x1="4" y1="17" x2="20" y2="17"/><circle cx="9" cy="7" r="2.2" fill="var(--viewer-bg)"/><circle cx="15" cy="17" r="2.2" fill="var(--viewer-bg)"/></svg>
         </button>
       {/if}
-      <button class="ctrl-btn" on:click={() => exporting = true} title="Export" aria-label="Export">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3"/><polyline points="7 8 12 3 17 8"/><path d="M5 12v7a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-7"/></svg>
-      </button>
-      <button class="ctrl-btn" on:click={() => slideshow = true} title="Slideshow (S)" aria-label="Slideshow">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M8 5v14l11-7z"/></svg>
-      </button>
-      <button class="ctrl-btn" class:active={showInfo} on:click={() => showInfo = !showInfo} title="Info (I)" aria-label="Info" aria-pressed={showInfo}>
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>
-      </button>
       {#if trashed}
       <button class="ctrl-btn text-btn" on:click={restoreCurrent} title="Restore from Trash">Restore</button>
       <button class="ctrl-btn danger" on:click={trashCurrent} title="Delete permanently (⌫)" aria-label="Delete permanently">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
       </button>
       {:else}
-      <button class="ctrl-btn" class:active={!!photo.favorite} on:click={toggleFavorite} title={photo.favorite ? 'Unfavorite (F)' : 'Favorite (F)'} aria-label="Favorite" aria-pressed={!!photo.favorite}>
-        <svg viewBox="0 0 24 24" width="20" height="20" fill={photo.favorite ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.5" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg>
-      </button>
       <button class="ctrl-btn danger" on:click={trashCurrent} title="Move to Trash (⌫)" aria-label="Move to Trash">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4h6v2"/></svg>
       </button>
       {/if}
+      <div class="more">
+        <button class="ctrl-btn more-btn" bind:this={moreBtn} on:click={() => (menuOpen ? closeMenu() : openMenu())} title="More options" aria-label="More options" aria-haspopup="menu" aria-expanded={menuOpen}>
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor"><circle cx="12" cy="5" r="1.6"/><circle cx="12" cy="12" r="1.6"/><circle cx="12" cy="19" r="1.6"/></svg>
+        </button>
+        {#if menuOpen}
+          <div class="more-menu" role="menu" aria-label="More options" tabindex="-1" bind:this={menu} on:keydown={menuKeys}>
+            <button role="menuitem" tabindex="-1" on:click={() => menuAction(() => (slideshow = true))}>Slideshow<kbd>S</kbd></button>
+            <button role="menuitem" tabindex="-1" on:click={() => menuAction(() => (exporting = true))}>Export…</button>
+            <button role="menuitem" tabindex="-1" on:click={() => menuAction(() => void revealItemInDir(photo.path))}>Show in Finder</button>
+          </div>
+        {/if}
+      </div>
     </div>
   </div>
 
   <!-- Prev button -->
   {#if index > 0}
-    <button aria-label="Previous photo" class="nav-btn left" class:hidden={!showControls} on:click|stopPropagation={onPrev}>
+    <button aria-label="Previous photo" class="nav-btn left" class:hidden={!showControls || hoverSide !== 'left'} on:click|stopPropagation={onPrev}>
       <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
   {/if}
@@ -331,7 +388,7 @@
 
   <!-- Next button -->
   {#if index < total - 1}
-    <button aria-label="Next photo" class="nav-btn right" class:hidden={!showControls} on:click|stopPropagation={onNext}>
+    <button aria-label="Next photo" class="nav-btn right" class:hidden={!showControls || hoverSide !== 'right'} on:click|stopPropagation={onNext}>
       <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><polyline points="9 18 15 12 9 6"/></svg>
     </button>
   {/if}
@@ -340,12 +397,13 @@
     <!-- Members are viewed in place; the grid keeps showing the cover. -->
     <StackStrip {photo} onPick={(m, src) => { photo = m; mediaSrc = src; }} />
   {/if}
+  </div>
 
   <!-- Info Panel -->
   {#if showInfo}
     <!-- svelte-ignore a11y-no-static-element-interactions -->
     <!-- svelte-ignore a11y-click-events-have-key-events -->
-    <div class="info-wrapper" on:click|stopPropagation transition:fly={{ x: 320, duration: motion(200), easing: cubicOut, opacity: 1 }}>
+    <div class="info-wrapper" on:click|stopPropagation transition:push>
       <InfoPanel {photo} onClose={() => showInfo = false} onUpdated={(p) => { photo = p; onUpdated(p); }} />
     </div>
   {/if}
@@ -371,10 +429,16 @@
     background: var(--viewer-bg);
     z-index: 1000;
     display: flex;
-    align-items: center;
-    justify-content: center;
     color: rgba(255, 255, 255, 0.92);
     font-family: var(--font);
+  }
+  .stage {
+    position: relative;
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
   }
 
   .controls-top {
@@ -385,13 +449,14 @@
     height: 64px;
     display: flex;
     align-items: center;
-    padding: 0 16px;
-    gap: 12px;
+    padding: 0 12px;
+    gap: 8px;
     z-index: 10;
-    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.55), transparent);
+    background: linear-gradient(to bottom, rgba(0, 0, 0, 0.6), rgba(0, 0, 0, 0.25) 60%, transparent);
     transition: opacity 0.3s ease;
   }
   .controls-top.hidden, .nav-btn.hidden { opacity: 0; pointer-events: none; }
+  .nav-btn.hidden:focus-visible { opacity: 1; pointer-events: auto; }
 
   .ctrl-btn {
     background: none;
@@ -399,7 +464,7 @@
     color: inherit;
     width: 40px;
     height: 40px;
-    border-radius: var(--radius-control);
+    border-radius: 50%;
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -408,30 +473,60 @@
     flex-shrink: 0;
   }
   .ctrl-btn:hover { background: rgba(255, 255, 255, 0.1); }
-  .ctrl-btn.text-btn { width: auto; padding: 0 12px; font: inherit; font-size: var(--fs-body); font-weight: 500; }
+  .ctrl-btn:disabled { opacity: 0.4; cursor: default; }
+  .ctrl-btn.text-btn { width: auto; padding: 0 14px; border-radius: 20px; font: inherit; font-size: var(--fs-body); font-weight: 500; }
   .ctrl-btn.active { background: rgba(255, 255, 255, 0.16); }
-  .ctrl-btn.danger:hover { background: rgba(255, 255, 255, 0.1); color: var(--danger); }
-  .ctrl-btn:focus-visible, .nav-btn:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.8); outline-offset: 2px; }
+  .ctrl-btn:focus-visible, .nav-btn:focus-visible, .more-menu button:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.8); outline-offset: 2px; }
 
   .ctrl-counter {
     color: rgba(255, 255, 255, 0.6);
     font-size: var(--fs-meta);
     font-variant-numeric: tabular-nums;
     flex: 1;
-    text-align: center;
   }
   .ctrl-right { display: flex; gap: 4px; align-items: center; }
+
+  .more { position: relative; }
+  .more-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 200px;
+    padding: 6px 0;
+    background: var(--surface);
+    color: var(--text);
+    border-radius: 8px;
+    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
+    display: flex;
+    flex-direction: column;
+  }
+  .more-menu button {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 10px 16px;
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    font-size: var(--fs-body);
+    text-align: left;
+    cursor: pointer;
+  }
+  .more-menu button:hover, .more-menu button:focus { background: var(--surface-hover); outline: none; }
+  .more-menu button:focus-visible { outline-offset: -2px; }
+  .more-menu kbd { font: inherit; font-size: var(--fs-meta); color: var(--muted); }
 
   .nav-btn {
     position: absolute;
     top: 50%;
     transform: translateY(-50%);
-    background: none;
+    background: rgba(0, 0, 0, 0.4);
     border: 0;
-    color: inherit;
+    color: #fff;
     width: 48px;
-    height: 96px;
-    border-radius: var(--radius-control);
+    height: 48px;
+    border-radius: 50%;
     cursor: pointer;
     display: flex;
     align-items: center;
@@ -439,11 +534,12 @@
     z-index: 10;
     transition: background 0.15s, opacity 0.3s;
   }
-  .nav-btn:hover { background: rgba(255, 255, 255, 0.08); }
-  .nav-btn.left { left: 12px; }
-  .nav-btn.right { right: 12px; }
+  .nav-btn:hover { background: rgba(0, 0, 0, 0.6); }
+  .nav-btn.left { left: 16px; }
+  .nav-btn.right { right: 16px; }
 
   .media-area {
+    position: relative;
     width: 100%;
     height: 100%;
     display: flex;
@@ -471,6 +567,8 @@
   }
   @keyframes spin { to { transform: rotate(360deg); } }
 
-  .info-wrapper { position: absolute; right: 0; top: 0; bottom: 0; z-index: 10; display: flex; }
+  /* In the flex row beside the stage, so opening it shrinks the photo instead of covering it. */
+  @media (prefers-reduced-motion: reduce) { .controls-top, .nav-btn { transition: none; } }
+  .info-wrapper { flex: none; width: 360px; height: 100%; overflow: hidden; display: flex; justify-content: flex-end; }
 
 </style>

@@ -247,6 +247,7 @@ pub fn update_metadata(
     new_date: Option<String>,
     new_lat: Option<f64>,
     new_lng: Option<f64>,
+    new_description: Option<String>,
 ) -> Result<(), String> {
     let p = std::path::Path::new(path);
     let mut metadata = Metadata::new_from_path(p).unwrap_or_else(|_| Metadata::new());
@@ -276,6 +277,12 @@ pub fn update_metadata(
         metadata.set_tag(ExifTag::GPSLongitudeRef(lng_ref));
         metadata.set_tag(ExifTag::GPSLatitude(convert_to_dms(lat)));
         metadata.set_tag(ExifTag::GPSLongitude(convert_to_dms(lng)));
+        modified = true;
+    }
+
+    // Read back by ImageIO as the TIFF ImageDescription (media/native.m → details "description").
+    if let Some(description) = new_description {
+        metadata.set_tag(ExifTag::ImageDescription(description.trim().to_string()));
         modified = true;
     }
 

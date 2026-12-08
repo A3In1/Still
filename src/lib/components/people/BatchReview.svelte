@@ -151,7 +151,7 @@
   .overlay { position: fixed; inset: 0; background: var(--overlay); z-index: 600; display: flex; align-items: center; justify-content: center; padding: 16px; }
   .panel { background: var(--bg); color: var(--text); border: 1px solid var(--hairline); border-radius: var(--radius-control); width: min(720px, 100%); max-height: 92vh; display: flex; flex-direction: column; }
   header { display: flex; align-items: center; gap: 14px; padding: 22px 22px 16px; }
-  .ref { width: 52px; height: 52px; flex: none; overflow: hidden; }
+  .ref { width: 52px; height: 52px; flex: none; overflow: hidden; border-radius: 50%; }
   .title { flex: 1; min-width: 0; }
   h2 { margin: 0; font-size: 20px; font-weight: 600; }
   .title p { margin: 4px 0 0; font-size: var(--fs-meta); color: var(--muted); }
@@ -169,7 +169,7 @@
   .count { flex: 1; font-size: var(--fs-meta); color: var(--muted); }
   footer:has(.primary:only-child) { justify-content: flex-end; }
   button.primary, button.secondary { font: inherit; font-size: var(--fs-body); padding: 8px 16px; border-radius: var(--radius-control); cursor: pointer; }
-  .primary { background: var(--text); color: var(--bg); border: 1px solid var(--text); }
+  .primary { background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); }
   .primary:disabled { opacity: 0.5; cursor: default; }
   .secondary { background: none; color: var(--text); border: 1px solid var(--hairline); }
   .secondary:hover:not(:disabled) { background: var(--surface-hover); }

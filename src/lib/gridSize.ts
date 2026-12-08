@@ -21,6 +21,10 @@ gridSize.subscribe((v) => { try { localStorage.setItem('gridSize', String(v)); }
 
 export const setGridSize = (v: number) => gridSize.set(Math.max(0, Math.min(ROW_HEIGHTS.length - 1, Math.round(v))));
 
-/** The size closest to a row height, compared on a log scale like the pinch itself. */
-export const nearestSize = (h: number) =>
-  ROW_HEIGHTS.reduce((best, r, i) => (Math.abs(Math.log(r / h)) < Math.abs(Math.log(ROW_HEIGHTS[best] / h)) ? i : best), 0);
+// The grid on screen registers here so ⌘+/⌘− and the size button animate like a pinch.
+let animator: ((size: number) => boolean) | null = null;
+export function setGridAnimator(fn: ((size: number) => boolean) | null, owner?: (size: number) => boolean) {
+  if (fn || animator === owner) animator = fn;
+}
+/** Steps to a size, animated when a grid can do it; otherwise switches instantly. */
+export const stepGridSize = (v: number) => { if (!animator?.(v)) setGridSize(v); };

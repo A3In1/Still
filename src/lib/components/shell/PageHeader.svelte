@@ -66,22 +66,21 @@
 </header>
 
 <style>
-  .page-header { padding-top: 26px; margin-bottom: 16px; }
+  .page-header { padding-top: 20px; margin-bottom: 12px; }
   .title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-  h1 { margin: 0; font-family: var(--font-round); font-size: var(--fs-title); font-weight: 700; letter-spacing: -0.02em; line-height: 1.1; color: var(--text); }
-  .subtitle { margin: 8px 0 0; font-size: var(--fs-body); color: var(--muted); font-variant-numeric: tabular-nums; }
+  h1 { margin: 0; font-size: 22px; font-weight: 400; line-height: 1.25; color: var(--text); }
+  .subtitle { margin: 4px 0 0; font-size: var(--fs-body); color: var(--muted); font-variant-numeric: tabular-nums; }
 
-  .toolbar { display: flex; align-items: center; justify-content: space-between; margin-top: 22px; }
-  .tabs { display: flex; gap: 2px; padding: 4px; background: var(--search-bg); border-radius: 999px; }
+  .toolbar { display: flex; align-items: center; justify-content: space-between; margin-top: 14px; }
+  .tabs { display: flex; gap: 4px; }
   .tabs button {
-    background: none; border: 0; padding: 7px 18px; border-radius: 999px; cursor: pointer;
+    background: none; border: 0; padding: 6px 16px; border-radius: 999px; cursor: pointer;
     font: inherit; font-size: var(--fs-body); font-weight: 500; color: var(--muted);
-    transition: background 0.2s, color 0.2s, box-shadow 0.2s, transform 0.12s;
+    transition: background 0.15s, color 0.15s;
   }
-  .tabs button:hover { color: var(--text); }
-  .tabs button:active { transform: scale(0.96); }
-  .tabs button.active { color: var(--text); font-weight: 600; background: var(--surface); box-shadow: 0 1px 3px rgba(45, 60, 40, 0.14); }
-  .tabs button:focus-visible, .icon-btn:focus-visible, select:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+  .tabs button:hover { color: var(--text); background: var(--surface-hover); }
+  .tabs button.active { color: var(--accent); background: var(--accent-soft); }
+  .tabs button:focus-visible, .icon-btn:focus-visible, select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 
   .tools { display: flex; align-items: center; gap: 14px; min-height: 38px; }
   .sort { position: relative; display: inline-flex; align-items: center; color: var(--muted); }

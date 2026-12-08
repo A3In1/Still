@@ -1,99 +1,106 @@
 /* Shared design tokens ("still" look). Every component uses these variables; no hard-coded colours. */
 :root {
-  /* Sage: soft green-tinted neutrals, one sage accent. Contrast checked (AA) for text, muted and accent. */
-  --bg: #fbfbf8;
-  --sidebar-bg: #f3f5ef;
-  --nav-active: #e4ebdf;
-  --text: #1d211b;
-  --muted: #687064;
-  --hairline: #e3e7de;
-  --search-bg: #eff2eb;
+  /* Neutral, Google-Photos-like: white surfaces, grey text, one blue accent. Contrast checked (AA) for text, muted and accent (also accent on --nav-active). */
+  --bg: #ffffff;
+  --sidebar-bg: #ffffff;
+  --nav-active: #e3edfd;
+  --text: #1f1f1f;
+  --muted: #5f6368;
+  --hairline: #e0e0e0;
+  --search-bg: #f1f3f4;
   --surface: #ffffff;
-  --surface-hover: #ebf0e6;
-  --placeholder: #e9ede4;
+  --surface-hover: #f1f3f4;
+  --placeholder: #eceff1;
   --danger: #b3261e;
-  --overlay: rgba(29, 33, 27, 0.45);
+  --overlay: rgba(31, 31, 31, 0.45);
   --viewer-bg: #0d0d0c;
 
-  /* The Mac's rounded system face (SF Pro Rounded) everywhere: soft and friendly, nothing to download. */
-  --font: ui-rounded, 'SF Pro Rounded', -apple-system, BlinkMacSystemFont, 'Nunito', 'Helvetica Neue', sans-serif;
-  --fs-title: 34px;
-  --fs-year: 30px;
-  --fs-day: 15px;
+  /* Plain system face (SF Pro Text), nothing to download. */
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  --fs-title: 22px;
+  --fs-year: 22px;
+  --fs-day: 14px;
   --fs-nav: 14px;
   --fs-body: 14px;
-  --fs-meta: 13px;
-  --fs-label: 12px;
-  /* Rounded system face (SF Pro Rounded) for titles: friendly, and nothing to download. */
+  --fs-meta: 12px;
+  --fs-label: 11px;
   --font-round: var(--font);
-  --accent: #4a6d4b;
-  --accent-soft: #e4ebdf;
+  --accent: #1a62d6;
+  --accent-soft: #e3edfd;
   --on-accent: #ffffff;
   --heart: #e06c75;
+  /* Snackbar (shell/Toast.svelte): dark in light mode, light in dark mode. */
+  --toast-bg: #323232;
+  --toast-text: #ffffff;
+  --toast-action: #8ab4f8;
   /* Mascot colours (shell/SleepyCat.svelte). */
-  --cat-fur: #dbe6d4;
-  --cat-ink: #3d4a3b;
-  --cat-ear: #e9b9a8;
-  --shadow-soft: 0 1px 2px rgba(45, 60, 40, 0.06), 0 8px 24px rgba(45, 60, 40, 0.08);
+  --cat-fur: #e8eaed;
+  --cat-ink: #3c4043;
+  --cat-ear: #dadce0;
+  --shadow-soft: 0 1px 2px rgba(60, 64, 67, 0.15), 0 2px 6px rgba(60, 64, 67, 0.1);
   --spring: cubic-bezier(0.34, 1.56, 0.64, 1);
 
-  --sidebar-width: 220px;
+  --sidebar-width: 256px;
   --gutter: 32px;
-  --photo-gap: 6px;
+  --photo-gap: 4px;
   --day-gap: 24px;
-  --radius-control: 10px;
-  --radius-card: 16px;
+  --radius-control: 8px;
+  --radius-card: 12px;
   --radius-photo: 0;
   color-scheme: light;
 }
 
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme='light']) {
-    --bg: #161616;
-    --sidebar-bg: #1c1c1c;
-    --nav-active: #2a2a2a;
-    --text: #ececec;
-    --muted: #9a9a9a;
-    --hairline: #2b2b2b;
-    --search-bg: #222222;
-    --surface: #1c1c1c;
-    --surface-hover: #262626;
-    --placeholder: #242424;
+    --bg: #131314;
+    --sidebar-bg: #131314;
+    --nav-active: #1e2f4a;
+    --text: #e3e3e3;
+    --muted: #a8abaf;
+    --hairline: #3c4043;
+    --search-bg: #282a2c;
+    --surface: #1e1f20;
+    --surface-hover: #282a2c;
+    --placeholder: #242526;
     --danger: #f2b8b5;
     --overlay: rgba(0, 0, 0, 0.6);
-    /* Dark mode stays neutral charcoal; sage only on icons and selected text. */
-    --accent: #b4cca8;
-    --accent-soft: #2a2a2a;
-    --on-accent: #161616;
+    --accent: #7aa7f5;
+    --accent-soft: #1e2f4a;
+    --on-accent: #131314;
     --heart: #f28b94;
-    --cat-fur: #2a2a2a;
-    --cat-ink: #c9d6c2;
-    --cat-ear: #c98f80;
+    --toast-bg: #e3e3e3;
+    --toast-text: #1f1f1f;
+    --toast-action: #0b57d0;
+    --cat-fur: #303134;
+    --cat-ink: #bdc1c6;
+    --cat-ear: #5f6368;
     --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
     color-scheme: dark;
   }
 }
 :root[data-theme='dark'] {
-  --bg: #161616;
-  --sidebar-bg: #1c1c1c;
-  --nav-active: #2a2a2a;
-  --text: #ececec;
-  --muted: #9a9a9a;
-  --hairline: #2b2b2b;
-  --search-bg: #222222;
-  --surface: #1c1c1c;
-  --surface-hover: #262626;
-  --placeholder: #242424;
+  --bg: #131314;
+  --sidebar-bg: #131314;
+  --nav-active: #1e2f4a;
+  --text: #e3e3e3;
+  --muted: #a8abaf;
+  --hairline: #3c4043;
+  --search-bg: #282a2c;
+  --surface: #1e1f20;
+  --surface-hover: #282a2c;
+  --placeholder: #242526;
   --danger: #f2b8b5;
   --overlay: rgba(0, 0, 0, 0.6);
-  /* Dark mode stays neutral charcoal; sage only on icons and selected text. */
-  --accent: #b4cca8;
-  --accent-soft: #2a2a2a;
-  --on-accent: #161616;
+  --accent: #7aa7f5;
+  --accent-soft: #1e2f4a;
+  --on-accent: #131314;
   --heart: #f28b94;
-  --cat-fur: #2a2a2a;
-  --cat-ink: #c9d6c2;
-  --cat-ear: #c98f80;
+  --toast-bg: #e3e3e3;
+  --toast-text: #1f1f1f;
+  --toast-action: #0b57d0;
+  --cat-fur: #303134;
+  --cat-ink: #bdc1c6;
+  --cat-ear: #5f6368;
   --shadow-soft: 0 1px 2px rgba(0, 0, 0, 0.3), 0 8px 24px rgba(0, 0, 0, 0.35);
   color-scheme: dark;
 }

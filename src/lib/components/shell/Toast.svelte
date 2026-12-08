@@ -15,33 +15,37 @@
 {/if}
 
 <style>
+  /* Snackbar, bottom-left like Google Photos. Above the selection bar (z 50) and viewers. */
   .toast {
     position: fixed;
-    left: 50%;
-    bottom: 28px;
-    transform: translateX(-50%);
+    left: 24px;
+    bottom: 24px;
     z-index: 1100;
     display: flex;
     align-items: center;
-    gap: 16px;
-    max-width: min(560px, calc(100vw - 32px));
-    padding: 12px 16px;
-    background: var(--text);
-    color: var(--bg);
-    border-radius: var(--radius-card);
+    gap: 24px;
+    min-width: 288px;
+    max-width: min(560px, calc(100vw - 48px));
+    min-height: 48px;
+    padding: 6px 8px 6px 16px;
+    background: var(--toast-bg);
+    color: var(--toast-text);
+    border-radius: 4px;
     box-shadow: var(--shadow-soft);
     font-family: var(--font);
-    font-size: var(--fs-body);
+    font-size: 14px;
   }
+  span { flex: 1; }
   button {
     font: inherit;
-    font-weight: 600;
-    color: inherit;
+    font-weight: 500;
     background: none;
     border: 0;
-    padding: 0;
+    padding: 8px;
+    border-radius: 4px;
     cursor: pointer;
-    color: var(--accent-soft);
+    color: var(--toast-action);
   }
-  button:focus-visible { outline: 2px solid var(--bg); outline-offset: 2px; }
+  button:hover { background: color-mix(in srgb, var(--toast-action) 12%, transparent); }
+  button:focus-visible { outline: 2px solid var(--toast-action); outline-offset: 0; }
 </style>

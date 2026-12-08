@@ -870,12 +870,13 @@ async fn update_image_metadata(
     new_date: Option<String>,
     new_lat: Option<f64>,
     new_lng: Option<f64>,
+    new_description: Option<String>,
     app: tauri::AppHandle,
 ) -> Result<Option<(String, String)>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _guard = state.indexer.gate.lock().unwrap();
-        scanner::update_metadata(&path, new_date.clone(), new_lat, new_lng)?;
+        scanner::update_metadata(&path, new_date.clone(), new_lat, new_lng, new_description)?;
         let p = std::path::Path::new(&path);
         let dir = p.parent().ok_or("Invalid photo path")?;
         let local = indexing::open_folder(dir)?;
@@ -1112,6 +1113,7 @@ pub fn run() {
             edit::cancel_export,
             edit::edit_photos,
             people::get_faces_by_person,
+            people::get_photo_people,
             people::rename_person,
             people::get_people_cards,
             people::get_review_faces,

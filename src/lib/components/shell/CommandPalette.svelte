@@ -5,6 +5,8 @@
   import type { JumpTarget, SearchSuggestions, TimelineDay } from '../../types';
   import { MONTHS_LONG, formatCount } from '../../utils';
   import { theme, effectiveTheme } from './theme';
+  import PortraitCrop from '../people/PortraitCrop.svelte';
+  import { loadPeopleCards, type FaceRef, type PersonCard } from '../../peopleTypes';
 
   export let open = false;
   export let initialQuery = '';
@@ -17,7 +19,7 @@
   export let onSettings: () => void;
   export let onToggleTheme: () => void;
 
-  type Item = { group: string; label: string; sub?: string; icon: string; run: () => void };
+  type Item = { group: string; label: string; sub?: string; icon: string; run: () => void; face?: FaceRef | null };
 
   const ICONS = {
     search: '<circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16" y2="16"/>',
@@ -27,7 +29,7 @@
     folder: '<path d="M3.5 6.5A1.5 1.5 0 0 1 5 5h4l2 2h8a1.5 1.5 0 0 1 1.5 1.5v9A1.5 1.5 0 0 1 19 19H5a1.5 1.5 0 0 1-1.5-1.5z"/>',
     import: '<line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/>',
     faces: '<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4"/><circle cx="12" cy="11" r="3"/><path d="M8 17a4.5 4.5 0 0 1 8 0"/>',
-    settings: '<line x1="4" y1="8" x2="13" y2="8"/><line x1="19" y1="8" x2="20" y2="8"/><circle cx="16" cy="8" r="2.5"/><line x1="4" y1="16" x2="5" y2="16"/><line x1="11" y1="16" x2="20" y2="16"/><circle cx="8" cy="16" r="2.5"/>',
+    settings: '<circle cx="12" cy="12" r="3"/><path stroke-linejoin="round" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
     theme: '<path d="M20 14.5A8 8 0 1 1 9.5 4a6.5 6.5 0 0 0 10.5 10.5z"/>'
   };
 
@@ -38,6 +40,13 @@
   let timer: ReturnType<typeof setTimeout> | undefined;
   let request = 0;
   let wasOpen = false;
+  let people: PersonCard[] = [];
+  /** The top bar's search field; the palette opens on top of it. Null = centred fallback. */
+  let anchor: DOMRect | null = null;
+
+  function measure() {
+    anchor = document.querySelector('.top-bar .search')?.getBoundingClientRect() ?? null;
+  }
 
   $: if (open && !wasOpen) { wasOpen = true; void opened(); } else if (!open && wasOpen) { wasOpen = false; }
 
@@ -45,7 +54,9 @@
     query = initialQuery;
     selected = 0;
     suggestions = null;
+    measure();
     fetchSuggestions();
+    loadPeopleCards().then((c) => { people = c; }).catch(() => {});
     await tick();
     input?.focus();
     input?.select();
@@ -100,14 +111,24 @@
 
   function run(fn: () => void) { close(); fn(); }
 
-  $: items = buildItems(query, suggestions, $theme);
+  $: items = buildItems(query, suggestions, people, $theme);
+  $: groups = items.reduce<{ name: string; start: number; items: Item[] }[]>((acc, item, i) => {
+    if (acc.at(-1)?.name !== item.group) acc.push({ name: item.group, start: i, items: [] });
+    acc.at(-1)!.items.push(item);
+    return acc;
+  }, []);
 
-  function buildItems(q: string, s: SearchSuggestions | null, _t: unknown): Item[] {
+  function buildItems(q: string, s: SearchSuggestions | null, cards: PersonCard[], _t: unknown): Item[] {
     const text = q.trim();
     const out: Item[] = [];
-    if (text) out.push({ group: 'Search', label: `Search for “${text}”`, sub: 'Photos', icon: ICONS.search, run: () => onSearch(text) });
+    const covers = new Map(cards.map((c) => [c.id, c.cover]));
+    if (!text) {
+      for (const p of cards.filter((c) => c.user_named && !c.hidden).sort((a, b) => b.photo_count - a.photo_count).slice(0, 12))
+        out.push({ group: 'People', label: p.name, icon: ICONS.person, face: p.cover, run: () => onPerson(p.id) });
+    }
+    if (text) out.push({ group: 'Photos', label: `Search for “${text}”`, sub: 'Photos', icon: ICONS.search, run: () => onSearch(text) });
     if (s) {
-      for (const p of s.people) out.push({ group: 'People', label: p.name || 'Unnamed person', sub: formatCount(p.photo_count, 'photo'), icon: ICONS.person, run: () => onPerson(p.id) });
+      for (const p of s.people) out.push({ group: 'People', label: p.name || 'Unnamed person', sub: formatCount(p.photo_count, 'photo'), icon: ICONS.person, face: covers.get(p.id), run: () => onPerson(p.id) });
       for (const d of s.dates) out.push({ group: 'Dates', label: d.label, sub: formatCount(d.count, 'photo'), icon: ICONS.date, run: () => onDate(targetFor(d.year, d.month)) });
       for (const p of s.places) out.push({ group: 'Locations', label: p.name, sub: formatCount(p.count, 'photo'), icon: ICONS.place, run: () => onSearch(p.name) });
       for (const f of s.folders) out.push({ group: 'Folders', label: f.name, sub: f.path, icon: ICONS.folder, run: () => onSearch(f.name) });
@@ -145,11 +166,20 @@
   onDestroy(() => clearTimeout(timer));
 </script>
 
+<svelte:window on:resize={() => { if (open) measure(); }} />
+
 {#if open}
   <div class="backdrop" transition:fade={{ duration: 100 }} on:pointerdown|self={close} role="presentation">
-    <div class="palette" role="dialog" aria-modal="true" aria-label="Search">
+    <div
+      class="palette"
+      class:anchored={anchor}
+      style={anchor ? `top:${anchor.top + anchor.height / 2 - 24}px;left:${anchor.left}px;width:${anchor.width}px` : ''}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Search"
+    >
       <div class="field">
-        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">{@html ICONS.search}</svg>
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">{@html ICONS.search}</svg>
         <input
           bind:this={input}
           bind:value={query}
@@ -166,24 +196,45 @@
         />
         <kbd>esc</kbd>
       </div>
-      <ul id="palette-list" role="listbox" bind:this={listEl}>
-        {#each items as item, i}
-          {#if i === 0 || items[i - 1].group !== item.group}
-            <li class="group" role="presentation">{item.group}</li>
+      <ul id="palette-list" role="listbox" aria-label="Suggestions" bind:this={listEl}>
+        {#each groups as g}
+          <li class="group" role="presentation">{g.name}</li>
+          {#if g.name === 'People' && !query.trim()}
+            <li role="presentation">
+              <div class="people-row" role="group" aria-label="People">
+                {#each g.items as item, j}
+                  {@const i = g.start + j}
+                  <!-- svelte-ignore a11y_click_events_have_key_events -->
+                  <div id="palette-item-{i}" role="option" tabindex="-1" aria-selected={i === selected} class="person" class:selected={i === selected}
+                    on:pointermove={() => (selected = i)} on:click={() => run(item.run)}>
+                    <span class="circle"><PortraitCrop face={item.face ?? null} expand={1.7} alt="" /></span>
+                    <span class="person-name">{item.label}</span>
+                  </div>
+                {/each}
+              </div>
+            </li>
+          {:else}
+            {#each g.items as item, j}
+              {@const i = g.start + j}
+              <li
+                id="palette-item-{i}"
+                role="option"
+                aria-selected={i === selected}
+                class:selected={i === selected}
+                on:pointermove={() => (selected = i)}
+                on:click={() => run(item.run)}
+                on:keydown={() => {}}
+              >
+                {#if item.face}
+                  <span class="mini"><PortraitCrop face={item.face} expand={1.7} alt="" /></span>
+                {:else}
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{@html item.icon}</svg>
+                {/if}
+                <span class="label">{item.label}</span>
+                {#if item.sub}<span class="sub">{item.sub}</span>{/if}
+              </li>
+            {/each}
           {/if}
-          <li
-            id="palette-item-{i}"
-            role="option"
-            aria-selected={i === selected}
-            class:selected={i === selected}
-            on:pointermove={() => (selected = i)}
-            on:click={() => run(item.run)}
-            on:keydown={() => {}}
-          >
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">{@html item.icon}</svg>
-            <span class="label">{item.label}</span>
-            {#if item.sub}<span class="sub">{item.sub}</span>{/if}
-          </li>
         {/each}
       </ul>
     </div>
@@ -191,31 +242,28 @@
 {/if}
 
 <style>
-  .backdrop {
-    position: fixed;
-    inset: 0;
-    z-index: 1100;
-    background: var(--overlay);
-    display: flex;
-    justify-content: center;
-    align-items: flex-start;
-    padding-top: 14vh;
-  }
+  /* Transparent click-catcher: the palette drops down from the top bar like a search field. */
+  .backdrop { position: fixed; inset: 0; z-index: 1100; background: transparent; }
   .palette {
-    width: min(620px, calc(100vw - 48px));
-    max-height: 64vh;
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    width: min(720px, calc(100vw - 48px));
     display: flex;
     flex-direction: column;
     background: var(--surface);
     color: var(--text);
-    border: 1px solid var(--hairline);
-    border-radius: 10px;
+    border-radius: 8px;
+    box-shadow: var(--shadow-soft);
     overflow: hidden;
   }
-  .field { display: flex; align-items: center; gap: 12px; padding: 0 18px; border-bottom: 1px solid var(--hairline); color: var(--muted); }
+  .palette.anchored { transform: none; min-width: 360px; }
+  .field { display: flex; align-items: center; gap: 12px; height: 48px; flex: none; padding: 0 16px; border-bottom: 1px solid var(--hairline); color: var(--muted); }
   input {
     flex: 1;
-    height: 56px;
+    min-width: 0;
+    height: 100%;
     border: 0;
     outline: none;
     background: transparent;
@@ -225,20 +273,26 @@
   }
   input::placeholder { color: var(--muted); }
   kbd { font: inherit; font-size: var(--fs-label); color: var(--muted); border: 1px solid var(--hairline); border-radius: 4px; padding: 1px 5px; }
-  ul { list-style: none; margin: 0; padding: 6px 8px 10px; overflow-y: auto; }
-  .group { font-size: var(--fs-label); text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); padding: 12px 10px 6px; }
+  ul { list-style: none; margin: 0; padding: 4px 8px 10px; overflow-y: auto; max-height: calc(70vh - 48px); border-radius: 0 0 8px 8px; }
+  .group { font-size: var(--fs-meta); font-weight: 500; color: var(--muted); padding: 12px 10px 6px; }
   li[role='option'] {
     display: flex;
     align-items: center;
     gap: 12px;
     padding: 9px 10px;
-    border-radius: var(--radius-control);
+    border-radius: 8px;
     font-size: var(--fs-body);
     cursor: pointer;
   }
   li[role='option'] svg { flex-shrink: 0; color: var(--muted); }
-  li.selected { background: var(--surface-hover); }
+  li.selected, .person.selected .circle { background: var(--surface-hover); }
   li.selected svg { color: var(--text); }
+  .mini { width: 28px; height: 28px; flex: none; border-radius: 50%; overflow: hidden; }
+  .people-row { display: flex; gap: 4px; overflow-x: auto; padding: 2px 2px 6px; }
+  .person { flex: none; width: 80px; display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 4px 0; cursor: pointer; border-radius: 8px; }
+  .circle { width: 64px; height: 64px; border-radius: 50%; overflow: hidden; outline: 2px solid transparent; outline-offset: 2px; }
+  .person.selected .circle { outline-color: var(--accent); }
+  .person-name { max-width: 100%; font-size: var(--fs-meta); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .sub { margin-left: auto; padding-left: 12px; font-size: var(--fs-meta); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 50%; }
 </style>

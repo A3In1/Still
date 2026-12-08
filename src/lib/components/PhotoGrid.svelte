@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invoke, convertFileSrc } from '@tauri-apps/api/core';
-  import { tick } from 'svelte';
-  import { formatDuration, formatCount, MONTHS_LONG, dateKey } from '../utils';
+  import { tick, onMount } from 'svelte';
+  import { formatDuration, formatCount, MONTHS_LONG, MONTHS_SHORT, dateKey } from '../utils';
   import type { Photo, LayoutItem, TimelineDay, JumpTarget } from '../types';
   import MediaTile from './MediaTile.svelte';
   import SleepyCat from './shell/SleepyCat.svelte';
@@ -12,8 +12,8 @@
   import CompareView from './CompareView.svelte';
   import { setFlag, moveToTrash, restoreFromTrash, deletePermanently, editPhotos, canEdit, showToast } from '../actions';
   import DateScrubber from './shell/DateScrubber.svelte';
-  import { buildTimeline, type TimelineLayout } from './shell/justify';
-  import { gridSize, setGridSize, nearestSize, ROW_HEIGHTS } from '../gridSize';
+  import { buildTimeline, itemsBetween, type TimelineLayout } from './shell/justify';
+  import { gridSize, setGridSize, setGridAnimator, ROW_HEIGHTS } from '../gridSize';
   import { thumbVersion, cachedThumb, requestThumb, retainOnly, thumbKey, placeholder, forgetThumb } from './shell/thumbs';
 
   export let photos: Photo[];
@@ -50,63 +50,164 @@
   $: yearCounts = summary ? countYears(summary) : null;
   $: displayDays = summary ? (sortOldest ? [...summary].reverse() : summary) : deriveDays(photos);
   // ---- Pinch to resize (like iPhone) -------------------------------------------------------------
-  // While pinching, the laid-out grid is only scaled on the GPU around the fingers (smooth, no
-  // relayout). On release it snaps to the nearest size, lays out once, and glides from the pinched
-  // scale to 1 so the photo under the fingers never jumps.
+  // A pinch morphs between two layouts: the current size and the next one in the pinch direction.
+  // At the start both are known, the tiles of either on screen are mounted once, and each tile gets
+  // its move to its spot in the next layout (--dx/--dy/--sx/--sy). The fingers only set one number,
+  // --t (0…1) on the canvas, so a frame is pure GPU transform: no relayout, no new DOM, no thumb
+  // requests. Past t=1 the next size is committed and the morph continues to the size after it.
+  type Morph = { size: number; dy: number; deltas: Map<string, string>; fadeIn: Set<string>; fadeOut: Set<string> };
+  const MORPH_PAD = 300;
   let canvasEl: HTMLElement;
-  let pinchScale = 1;
+  let morph: Morph | null = null;
+  let morphT = 0;
   let pinching = false;
-  let gliding = false;
-  let origin = { x: 0, y: 0 };
-  let baseH = 0;
-  let pinchAnchor: { frac: number; y: number; scale: number } | null = null;
+  let settling = false;
+  let stepping = false;
+  let finger = { x: 0, y: 0 };
+  let gestureBase = 1;
+  let lastScale = 1;
   $: rowHeight = ROW_HEIGHTS[$gridSize];
   $: layout = buildTimeline(photos, canvasWidth, rowHeight, summaryMap, yearCounts);
-  // Runs in the same update as the new layout, so its first frame already shows the pinched scale.
-  $: if (pinchAnchor && layout && viewport) {
-    const a = pinchAnchor;
-    pinchAnchor = null;
-    origin = { x: origin.x, y: a.frac * layout.height };
-    pinchScale = a.scale;
-    void tick().then(() => {
-      viewport.scrollTop = canvasEl.offsetTop + a.frac * layout.height - a.y;
-      requestAnimationFrame(() => requestAnimationFrame(glide));
-    });
+
+  function setT(t: number) {
+    morphT = t;
+    canvasEl?.style.setProperty('--t', String(t));
   }
-  function glide() {
-    gliding = true;
-    pinchScale = 1;
-    setTimeout(() => { if (!pinching) gliding = false; }, 320);
-  }
-  const scaleRange = () => [(ROW_HEIGHTS[0] * 0.85) / baseH, (ROW_HEIGHTS[ROW_HEIGHTS.length - 1] * 1.15) / baseH];
-  function pinchStart(clientX: number, clientY: number) {
-    if (!canvasEl || pinching) return;
+  function startMorph(size: number) {
+    const from = layout;
+    const to = buildTimeline(photos, canvasWidth, ROW_HEIGHTS[size], summaryMap, yearCounts);
     const r = canvasEl.getBoundingClientRect();
-    origin = { x: clientX - r.left, y: clientY - r.top };
-    baseH = rowHeight;
+    const v = viewport.getBoundingClientRect();
+    const ox = finger.x - r.left, oy = finger.y - r.top;
+    const viewTop = v.top - r.top, viewBottom = viewTop + v.height;
+    type PhotoItem = Extract<LayoutItem, { type: 'photo' }>;
+    const fromPhotos = new Map<string, PhotoItem>();
+    const toPhotos = new Map<string, PhotoItem>();
+    for (const it of from.items) if (it.type === 'photo') fromPhotos.set(it.id, it);
+    for (const it of to.items) if (it.type === 'photo') toPhotos.set(it.id, it);
+    const shownFrom = itemsBetween(from.items, viewTop - MORPH_PAD, viewBottom + MORPH_PAD);
+
+    // Anchor: the photo under the fingers keeps the same point under them (vertically; rows are full width).
+    let anchor: PhotoItem | null = null, best = Infinity;
+    for (const it of shownFrom) {
+      if (it.type !== 'photo') continue;
+      const dx = Math.max(it.x - ox, 0, ox - it.x - it.width), dyy = Math.max(it.y - oy, 0, oy - it.y - it.height);
+      const d = dx * dx + dyy * dyy;
+      if (d < best) { best = d; anchor = it; }
+    }
+    const b = anchor && toPhotos.get(anchor.id);
+    let dy: number;
+    if (anchor && b) {
+      const fy = Math.min(1, Math.max(0, (oy - anchor.y) / anchor.height));
+      dy = anchor.y + fy * anchor.height - (b.y + fy * b.height);
+    } else {
+      dy = oy - (oy * to.height) / Math.max(1, from.height);
+    }
+    const shownTo = itemsBetween(to.items, viewTop - dy - MORPH_PAD, viewBottom - dy + MORPH_PAD);
+
+    const items: LayoutItem[] = [];
+    const deltas = new Map<string, string>();
+    const fadeIn = new Set<string>(), fadeOut = new Set<string>();
+    const add = (id: string) => {
+      if (deltas.has(id)) return;
+      const a = fromPhotos.get(id), t = toPhotos.get(id);
+      if (!a || !t) return;
+      deltas.set(id, `--dx:${t.x - a.x};--dy:${t.y + dy - a.y};--sx:${t.width / a.width};--sy:${t.height / a.height};`);
+      items.push(a);
+      requestThumb(a.photo);
+    };
+    for (const it of shownFrom) {
+      if (it.type === 'photo') add(it.id);
+      else { items.push(it); fadeOut.add(it.id); }
+    }
+    for (const it of shownTo) {
+      if (it.type === 'photo') add(it.id);
+      else { const id = `to-${it.id}`; items.push({ ...it, id, y: it.y + dy }); fadeIn.add(id); }
+    }
+    setT(0);
+    morph = { size, dy, deltas, fadeIn, fadeOut };
+    visibleItems = items;
+  }
+  function cancelMorph() {
+    morph = null;
+    setT(0);
+  }
+  /** Makes the morph's target the real layout; the scroll moves by dy so nothing shifts on screen. */
+  async function commitMorph() {
+    const m = morph!;
+    const top = viewport.scrollTop - m.dy;
+    scrollTop = top;
+    morph = null;
+    setGridSize(m.size);
+    setT(0);
+    await tick();
+    viewport.scrollTop = top;
+  }
+  function pinchStart(clientX: number, clientY: number) {
+    if (!canvasEl || pinching || settling) return;
+    finger = { x: clientX, y: clientY };
     pinching = true;
-    gliding = false;
-    pinchScale = 1;
+    gestureBase = 1;
+    lastScale = 1;
   }
   function pinchMove(scale: number) {
     if (!pinching) return;
-    const [lo, hi] = scaleRange();
-    pinchScale = Math.max(lo, Math.min(hi, scale));
+    lastScale = scale;
+    if (stepping) return;
+    const rel = scale / gestureBase;
+    const dir = rel >= 1 ? 1 : -1;
+    const size = $gridSize + dir;
+    if (size < 0 || size >= ROW_HEIGHTS.length) { if (morph) cancelMorph(); return; }
+    if (!morph || morph.size !== size) startMorph(size);
+    const t = Math.log(rel) / Math.log(ROW_HEIGHTS[size] / ROW_HEIGHTS[$gridSize]);
+    const next = size + dir;
+    if (t >= 1 && next >= 0 && next < ROW_HEIGHTS.length) {
+      // Pinched past this size: commit it and carry on towards the next one in the same gesture.
+      stepping = true;
+      const ratio = ROW_HEIGHTS[size] / ROW_HEIGHTS[$gridSize];
+      void commitMorph().then(() => { gestureBase *= ratio; stepping = false; pinchMove(lastScale); });
+      return;
+    }
+    setT(Math.min(1, Math.max(0, t)));
   }
   function pinchEnd() {
     if (!pinching) return;
     pinching = false;
-    const visual = baseH * pinchScale;
-    const size = nearestSize(visual);
-    const newH = ROW_HEIGHTS[size];
-    if (newH === baseH) { glide(); return; }
-    // Keep the point under the fingers where it is in the new layout (see the block above).
-    pinchAnchor = { frac: origin.y / Math.max(1, layout.height), y: canvasEl.offsetTop + origin.y - viewport.scrollTop, scale: visual / newH };
-    setGridSize(size);
+    if (morph) settle(morphT >= 0.3 ? 1 : 0);
   }
+  /** Springs the morph to its end (1, then commit) or back to the start (0, then cancel). */
+  function settle(target: 0 | 1) {
+    const from = morphT;
+    const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const duration = reduce ? 0 : 240 * Math.abs(target - from) + 60;
+    const began = performance.now();
+    settling = true;
+    const frame = (now: number) => {
+      const p = duration ? Math.min(1, (now - began) / duration) : 1;
+      setT(from + (target - from) * (1 - Math.pow(1 - p, 3)));
+      if (p < 1) { requestAnimationFrame(frame); return; }
+      const done = target === 1 ? commitMorph() : (cancelMorph(), Promise.resolve());
+      void done.then(() => { settling = false; });
+    };
+    requestAnimationFrame(frame);
+  }
+  /** ⌘+/⌘− and the size button: the same morph straight to that size, anchored at the middle of the screen. */
+  function animateTo(size: number) {
+    if (!canvasEl || !viewport || !layout.items.length) return false;
+    if (pinching || settling || stepping) return true; // mid-animation: ignore the extra press
+    const next = Math.max(0, Math.min(ROW_HEIGHTS.length - 1, Math.round(size)));
+    if (next === $gridSize) return true;
+    const v = viewport.getBoundingClientRect();
+    finger = { x: v.left + v.width / 2, y: v.top + v.height / 2 };
+    startMorph(next);
+    settle(1);
+    return true;
+  }
+  onMount(() => { setGridAnimator(animateTo); return () => setGridAnimator(null, animateTo); });
   /** Trackpad pinch: WebKit sends gesture events; other engines send ctrl+wheel. */
   function pinch(node: HTMLElement) {
     let gesturing = false;
+    let wheelScale = 1;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const start = (e: Event) => { e.preventDefault(); const g = e as Event & { clientX: number; clientY: number }; gesturing = true; pinchStart(g.clientX, g.clientY); };
     const change = (e: Event) => { e.preventDefault(); pinchMove((e as Event & { scale: number }).scale); };
@@ -114,8 +215,9 @@
     const wheel = (e: WheelEvent) => {
       if (!e.ctrlKey || gesturing) return;
       e.preventDefault();
-      pinchStart(e.clientX, e.clientY);
-      pinchMove(pinchScale * Math.exp(-e.deltaY * 0.01));
+      if (!pinching) { wheelScale = 1; pinchStart(e.clientX, e.clientY); }
+      wheelScale *= Math.exp(-e.deltaY * 0.01);
+      pinchMove(wheelScale);
       clearTimeout(timer);
       timer = setTimeout(pinchEnd, 160);
     };
@@ -133,7 +235,8 @@
       }
     };
   }
-  $: updateVisible(layout, scrollTop, viewportHeight, headerHeight, pinchScale);
+
+  $: updateVisible(layout, scrollTop, viewportHeight, headerHeight, morph);
 
   function countYears(days: TimelineDay[]) {
     const m = new Map<number, number>();
@@ -154,28 +257,15 @@
     return out;
   }
 
-  function updateVisible(l: TimelineLayout, top: number, height: number, headerH: number, scale = 1) {
+  function updateVisible(l: TimelineLayout, top: number, height: number, headerH: number, m: Morph | null) {
+    if (m) return; // a pinch morph owns the mounted tiles until it ends
     const items = l.items;
     if (!items.length) { visibleItems = []; activeYear = null; return; }
     const rel = top - headerH;
-    // Pinching out shows more of the grid than the viewport; draw enough to fill it.
-    const pad = OVERSCAN + (scale < 1 ? height * (1 / scale - 1) : 0);
+    const pad = OVERSCAN;
     const start = rel - pad;
     const end = rel + height + pad;
-    let lo = 0, hi = items.length - 1, startIdx = items.length;
-    while (lo <= hi) {
-      const m = (lo + hi) >> 1;
-      if (items[m].y + items[m].height < start) lo = m + 1;
-      else { startIdx = m; hi = m - 1; }
-    }
-    let endIdx = items.length;
-    lo = startIdx; hi = items.length - 1;
-    while (lo <= hi) {
-      const m = (lo + hi) >> 1;
-      if (items[m].y > end) { endIdx = m; hi = m - 1; }
-      else lo = m + 1;
-    }
-    visibleItems = items.slice(startIdx, endIdx);
+    visibleItems = itemsBetween(items, start, end);
 
     // Year shown at the top of the viewport drives the scrubber highlight.
     activeYear = null;
@@ -251,6 +341,15 @@
     if (y === undefined) return;
     const reduce = typeof matchMedia !== 'undefined' && matchMedia('(prefers-reduced-motion: reduce)').matches;
     viewport.scrollTo({ top: headerHeight + y - 8, behavior: smooth && !reduce ? 'smooth' : 'auto' });
+  }
+
+  const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+  const thisYear = new Date().getFullYear();
+  /** "Sat, 3 Oct", plus the year when it isn't this year. Undated days keep their "Unknown" title. */
+  function dayTitle(key: string, fallback: string) {
+    if (fallback.startsWith('Unknown')) return fallback;
+    const [y, m, d] = key.split('-').map(Number);
+    return `${WEEKDAYS[new Date(y, m - 1, d).getDay()]}, ${d} ${MONTHS_SHORT[m - 1]}${y !== thisYear ? ` ${y}` : ''}`;
   }
 
   function monthYear(d: TimelineDay | undefined) {
@@ -440,30 +539,31 @@
         </div>
       </slot>
     {:else}
-      <div class="scroll-canvas" class:pinching class:gliding bind:this={canvasEl} style="height: {layout.height}px; transform: scale({pinchScale}); transform-origin: {origin.x}px {origin.y}px" bind:clientWidth={canvasWidth}>
+      <div class="scroll-canvas" class:morphing={!!morph} bind:this={canvasEl} style="height: {layout.height}px" bind:clientWidth={canvasWidth}>
         {#each visibleItems as item (item.id)}
           {#if item.type === 'year-header'}
-            <div class="year-header" style="top: {item.y}px; height: {item.height}px">
+            <div class="year-header" class:fade-in={morph?.fadeIn.has(item.id)} class:fade-out={morph?.fadeOut.has(item.id)} style="top: {item.y}px; height: {item.height}px">
               <h2>{item.year}</h2>
               {#if item.count}<span class="year-count">{formatCount(item.count, 'photo')}</span>{/if}
               <span class="rule"></span>
             </div>
           {:else if item.type === 'day-header'}
             {@const dayOn = daySelected(item.dateKey, selected)}
-            <div class="day-header" class:compact={item.compact} class:selecting={selected.size > 0}
+            {@const title = dayTitle(item.dateKey, item.title)}
+            <div class="day-header" class:fade-in={morph?.fadeIn.has(item.id)} class:fade-out={morph?.fadeOut.has(item.id)} class:compact={item.compact} class:selecting={selected.size > 0}
               style="top: {item.y}px; height: {item.height}px; left: {item.x ?? 0}px; {item.width ? `width: ${item.width}px; right: auto;` : ''}">
-              <h3>{item.title}</h3>
+              <button class="day-check" class:on={dayOn} role="checkbox" aria-checked={dayOn} aria-label="Select {title}" on:click={() => selectDay(item.dateKey)}>
+                <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17 19 7.5" /></svg>
+              </button>
+              <h3>{title}</h3>
               {#if item.place}<span class="place">{item.place}</span>{/if}
               {#if !item.compact}<span class="day-count">{formatCount(item.count, 'photo')}</span>{/if}
-              <button class="day-check" class:on={dayOn} role="checkbox" aria-checked={dayOn} aria-label="Select {item.title}" on:click={() => selectDay(item.dateKey)}>
-                <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17 19 7.5" /></svg>
-              </button>
             </div>
           {:else}
             {@const src = srcFor(item.photo, $thumbVersion)}
             {@const key = thumbKey(item.photo)}
             {@const isSelected = selected.has(item.photo.id)}
-            <div class="cell" class:selecting={selected.size > 0} class:selected={isSelected} style="top: {item.y}px; left: {item.x}px; width: {item.width}px; height: {item.height}px">
+            <div class="cell" class:selecting={selected.size > 0} class:selected={isSelected} style="top: {item.y}px; left: {item.x}px; width: {item.width}px; height: {item.height}px; {morph?.deltas.get(item.id) ?? ''}">
             <button
               class="tile"
               aria-label={selected.size ? 'Select photo' : 'Open photo'}
@@ -480,7 +580,7 @@
                   on:load={(e) => { e.currentTarget.classList.add('in'); shown.add(key); }}
                 />
                 <!-- Hover playback reads the folder index by the file's own directory, which .data/trash is not. -->
-                {#if view !== 'trash' && ['animated', 'live', 'motion_embedded'].includes(item.photo.media_subtype || '')}<MediaTile photo={item.photo} />{/if}
+                {#if !morph && view !== 'trash' && ['animated', 'live', 'motion_embedded'].includes(item.photo.media_subtype || '')}<MediaTile photo={item.photo} />{/if}
                 {#if view === 'trash' && item.photo.trashed_at}<span class="days-left">{formatCount(daysLeft(item.photo), 'day')} left</span>{/if}
                 {#if item.photo.media_type === 'video'}
                   <span class="video-badge">
@@ -495,7 +595,7 @@
               {/if}
             </button>
             <button class="check" role="checkbox" aria-checked={isSelected} aria-label="Select photo" on:click={(e) => select(item.index, e)}>
-              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17 19 7.5" /></svg>
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17 19 7.5" /></svg>
             </button>
             {#if view !== 'trash'}
               <button class="heart" class:on={!!item.photo.favorite} aria-pressed={!!item.photo.favorite} aria-label={item.photo.favorite ? 'Unfavorite' : 'Favorite'} on:click={() => toggleFavorite(item.photo)}>
@@ -520,23 +620,40 @@
   {/if}
 
   {#if selected.size}
-    <SelectionBar count={selected.size} onClear={clearSelection}>
-      <!-- Selection actions: add a <button class="action"> calling act(task, patch?). -->
+    <SelectionBar count={selected.size} onClear={clearSelection} menu={view !== 'trash'}>
+      <!-- Selection actions: visible <button class="action"> icons calling act(task, patch?); rarer ones go in slot="menu" as <button class="menu-item">. -->
       {#if view === 'trash'}
-        <button class="action" disabled={busy} on:click={() => act(restoreFromTrash)}>Restore</button>
-        <button class="action danger" disabled={busy} on:click={() => act(deletePermanently)}>Delete permanently</button>
+        <button class="action" disabled={busy} on:click={() => act(restoreFromTrash)} title="Restore" aria-label="Restore">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7L3 8" /><polyline points="3 3 3 8 8 8" /></svg>
+        </button>
+        <button class="action danger" disabled={busy} on:click={() => act(deletePermanently)} title="Delete permanently" aria-label="Delete permanently">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /><path d="M10 11l4 5M14 11l-4 5" /></svg>
+        </button>
       {:else}
         {#if view === 'blurry'}
-          <button class="action" disabled={busy} on:click={() => act(looksFine)} title="Remove from this list for good">Looks fine</button>
+          <button class="action" disabled={busy} on:click={() => act(looksFine)} title="Looks fine: remove from this list for good" aria-label="Looks fine">
+            <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polyline points="5 12.5 10 17 19 7.5" /></svg>
+          </button>
         {/if}
-        <button class="action" disabled={busy} on:click={() => act((ids) => setFlag(ids, 'favorite', !allFavorite), { favorite: allFavorite ? 0 : 1 })}>{allFavorite ? 'Unfavorite' : 'Favorite'}</button>
-        <button class="action" disabled={busy} on:click={() => act((ids) => setFlag(ids, 'archived', !allArchived), { archived: allArchived ? 0 : 1 })}>{allArchived ? 'Unarchive' : 'Archive'}</button>
-        <button class="action" disabled={busy} on:click={() => (exportList = chosen)}>Export</button>
-        {#if canCompare}<button class="action" disabled={busy} on:click={() => (comparing = chosen)} title="Show these photos side by side">Compare</button>{/if}
-        <button class="action" disabled={busy} on:click={(e) => rotateSelection(e.shiftKey ? -1 : 1)} title="Rotate right (R) · ⇧ rotates left">Rotate</button>
-        <button class="action" disabled={busy} on:click={() => { show = chosen; slideAt = 0; }}>Slideshow</button>
-        <button class="action danger" disabled={busy} on:click={() => act(moveToTrash)}>Move to Trash</button>
+        <button class="action" disabled={busy} aria-pressed={allFavorite} on:click={() => act((ids) => setFlag(ids, 'favorite', !allFavorite), { favorite: allFavorite ? 0 : 1 })} title={allFavorite ? 'Unfavorite' : 'Favorite'} aria-label={allFavorite ? 'Unfavorite' : 'Favorite'}>
+          <svg viewBox="0 0 24 24" width="22" height="22" fill={allFavorite ? 'currentColor' : 'none'} stroke="currentColor" stroke-width="1.75" stroke-linejoin="round"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z" /></svg>
+        </button>
+        <button class="action" disabled={busy} on:click={() => (exportList = chosen)} title="Export" aria-label="Export">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M5 19h14" /></svg>
+        </button>
+        <button class="action" disabled={busy} on:click={() => act((ids) => setFlag(ids, 'archived', !allArchived), { archived: allArchived ? 0 : 1 })} title={allArchived ? 'Unarchive' : 'Archive'} aria-label={allArchived ? 'Unarchive' : 'Archive'}>
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="4" rx="1" /><path d="M5 8v11h14V8M10 12h4" /></svg>
+        </button>
+        <button class="action" disabled={busy} on:click={() => act(moveToTrash)} title="Move to Trash" aria-label="Move to Trash">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13" /></svg>
+        </button>
       {/if}
+      <svelte:fragment slot="menu">
+        <button class="menu-item" role="menuitem" disabled={busy} on:click={() => rotateSelection(1)}>Rotate right <kbd>R</kbd></button>
+        <button class="menu-item" role="menuitem" disabled={busy} on:click={() => rotateSelection(-1)}>Rotate left <kbd>⇧R</kbd></button>
+        {#if canCompare}<button class="menu-item" role="menuitem" disabled={busy} on:click={() => (comparing = chosen)}>Compare side by side</button>{/if}
+        <button class="menu-item" role="menuitem" disabled={busy} on:click={() => { show = chosen; slideAt = 0; }}>Slideshow</button>
+      </svelte:fragment>
     </SelectionBar>
   {/if}
 </div>
@@ -585,9 +702,17 @@
   .grid-viewport.with-scrubber .header-slot { margin-right: -72px; }
 
   .scroll-canvas { position: relative; width: 100%; }
-  .scroll-canvas.pinching { will-change: transform; }
-  .scroll-canvas.gliding { transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
-  @media (prefers-reduced-motion: reduce) { .scroll-canvas.gliding { transition: none; } }
+  /* Pinch morph: each tile moves from its spot in this layout to its spot in the next by --t. */
+  .scroll-canvas.morphing .cell {
+    transform-origin: 0 0;
+    transform: translate(calc(var(--dx) * var(--t) * 1px), calc(var(--dy) * var(--t) * 1px))
+      scale(calc(1 + (var(--sx) - 1) * var(--t)), calc(1 + (var(--sy) - 1) * var(--t)));
+    will-change: transform;
+    pointer-events: none;
+  }
+  .scroll-canvas.morphing .fade-out { opacity: calc(1 - var(--t)); }
+  .scroll-canvas.morphing .fade-in { opacity: var(--t); }
+  .scroll-canvas.morphing .cell::after, .scroll-canvas.morphing .check, .scroll-canvas.morphing .heart { opacity: 0 !important; }
 
   .year-header, .day-header, .cell { position: absolute; left: 0; }
   .year-header {
@@ -605,15 +730,17 @@
     right: 0;
     display: flex;
     align-items: center;
-    gap: 10px;
+    gap: 8px;
     padding-bottom: 2px;
     box-sizing: border-box;
     user-select: none;
     min-width: 0;
+    transition: padding-left 0.15s ease-out;
   }
-  .day-header.compact .day-check { margin-left: auto; }
+  /* The select circle sits left of the date and nudges it right when shown. */
+  .day-header:hover, .day-header.selecting, .day-header:focus-within { padding-left: 30px; }
   .day-header.compact h3 { overflow: hidden; text-overflow: ellipsis; flex-shrink: 1; min-width: 0; }
-  .day-header h3 { margin: 0; font-size: var(--fs-day); font-weight: 700; color: var(--text); white-space: nowrap; }
+  .day-header h3 { margin: 0; font-size: 14px; font-weight: 500; color: var(--text); white-space: nowrap; }
   .place { font-size: var(--fs-meta); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
   .day-count { margin-left: auto; font-size: var(--fs-meta); color: var(--muted); white-space: nowrap; }
 
@@ -645,8 +772,23 @@
   .tile:hover .tile-img.real { filter: brightness(1.03) saturate(1.05); }
   @media (prefers-reduced-motion: reduce) { .tile-img.real { transition: none; } }
 
-  .cell .tile { transition: transform 0.2s ease-out, box-shadow 0.2s; }
-  .cell.selected .tile { transform: scale(0.9); box-shadow: 0 0 0 3px var(--accent); }
+  .cell .tile { transition: transform 0.15s ease-out; }
+  .cell.selected { background: var(--accent-soft); }
+  .cell.selected .tile { transform: scale(0.88); }
+  /* Soft top shade so the white check circle reads on light photos. */
+  .cell::after {
+    content: '';
+    position: absolute;
+    inset: 0 0 auto;
+    height: 56px;
+    max-height: 50%;
+    background: linear-gradient(rgba(0, 0, 0, 0.32), transparent);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.12s;
+  }
+  .cell:hover::after, .cell.selecting::after { opacity: 1; }
+  .cell.selected::after { opacity: 0; }
   .check, .heart, .day-check {
     padding: 0;
     border: 0;
@@ -660,34 +802,37 @@
     top: 8px;
     color: #fff;
     background: none;
+    z-index: 1;
     opacity: 0;
     transition: opacity 0.12s, transform 0.12s;
-    filter: drop-shadow(0 0 3px rgba(0, 0, 0, 0.5));
+    filter: drop-shadow(0 0 2px rgba(0, 0, 0, 0.35));
   }
-  .check { left: 8px; width: 22px; height: 22px; border-radius: 50%; border: 1.5px solid #fff; }
+  .check { left: 8px; width: 24px; height: 24px; border-radius: 50%; border: 2px solid #fff; box-sizing: border-box; }
   .check svg { opacity: 0; }
   .heart { right: 8px; width: 28px; height: 28px; }
   .heart.on { color: var(--heart); animation: pop 0.38s var(--spring); }
   .check:active, .heart:active { transform: scale(0.85); }
   .cell:hover .check, .cell:hover .heart, .cell.selecting .check, .heart.on, .check:focus-visible, .heart:focus-visible { opacity: 1; }
-  .cell.selected .check { background: var(--accent); color: var(--on-accent); border-color: #fff; animation: pop 0.32s var(--spring); }
+  .cell.selected .check { background: var(--accent); color: #fff; border-color: var(--accent); filter: none; }
   .cell.selected .check svg { opacity: 1; }
   .check:focus-visible, .heart:focus-visible { outline: 2px solid #fff; outline-offset: 1px; }
   .day-check {
-    width: 20px; height: 20px; flex-shrink: 0;
+    position: absolute; left: 0;
+    width: 22px; height: 22px; flex-shrink: 0;
     border-radius: 50%;
-    border: 1.5px solid var(--muted);
+    border: 2px solid var(--muted);
+    box-sizing: border-box;
     background: none;
-    color: var(--bg);
+    color: #fff;
     opacity: 0;
     transition: opacity 0.12s;
   }
   .day-check svg { opacity: 0; }
   .day-header:hover .day-check, .day-header.selecting .day-check, .day-check:focus-visible { opacity: 1; }
-  .day-check.on { background: var(--accent); border-color: var(--accent); color: var(--on-accent); animation: pop 0.32s var(--spring); }
+  .day-check.on { background: var(--accent); border-color: var(--accent); }
   .day-check.on svg { opacity: 1; }
   .day-check:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  @media (prefers-reduced-motion: reduce) { .cell .tile, .check, .heart, .day-check { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .cell .tile, .cell::after, .check, .heart, .day-check, .day-header { transition: none; } }
 
   .days-left {
     position: absolute;

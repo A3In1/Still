@@ -365,8 +365,8 @@
 
       {#if !loaded}
         <div class="grid" aria-busy="true">
-          {#each Array(3) as _}
-            <div><div class="skeleton-images"><div></div><div></div><div></div></div><div class="skeleton-line"></div><div class="skeleton-line short"></div></div>
+          {#each Array(8) as _}
+            <div class="skeleton"><div class="skeleton-avatar"></div><div class="skeleton-line"></div></div>
           {/each}
         </div>
       {:else if tab === 'people'}
@@ -478,27 +478,24 @@
 
   .stats { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 26px 0 32px; font-size: var(--fs-meta); color: var(--muted); }
   .private { display: inline-flex; align-items: center; gap: 6px; }
-  .private svg { color: var(--text); }
+  .private svg { color: var(--muted); }
 
-  .grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 28px; row-gap: 40px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); column-gap: 16px; row-gap: 28px; }
   .grid.reorderable .cell { touch-action: none; user-select: none; -webkit-user-select: none; }
   .grid.reorderable :global(img) { -webkit-user-drag: none; }
   .cell { transition: opacity 150ms ease; }
   .cell.dragging { opacity: 0.55; cursor: grabbing; }
   .cell.hidden-person { opacity: 0.5; }
-  .unnamed-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); column-gap: 20px; row-gap: 32px; }
-  @container (max-width: 980px) { .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  .unnamed-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(144px, 1fr)); column-gap: 16px; row-gap: 28px; }
   @container (max-width: 560px) {
-    .grid { grid-template-columns: minmax(0, 1fr); }
     .page { padding-left: 16px; padding-right: 16px; }
     .page-header { flex-direction: column; }
   }
 
-  .skeleton-images { display: grid; grid-template-columns: 2fr 1fr; grid-template-rows: 1fr 1fr; gap: var(--photo-gap); aspect-ratio: 1.63; }
-  .skeleton-images div, .skeleton-line { background: var(--placeholder); }
-  .skeleton-images div:first-child { grid-row: 1 / span 2; }
-  .skeleton-line { height: 14px; width: 40%; margin-top: 16px; }
-  .skeleton-line.short { width: 60%; height: 10px; margin-top: 10px; }
+  .skeleton { display: flex; flex-direction: column; align-items: center; }
+  .skeleton-avatar, .skeleton-line { background: var(--placeholder); }
+  .skeleton-avatar { width: 128px; max-width: 100%; aspect-ratio: 1; border-radius: 50%; }
+  .skeleton-line { height: 12px; width: 72px; margin-top: 12px; border-radius: 6px; }
 
   .suggestion-wrap { margin-bottom: 36px; }
 
@@ -508,12 +505,12 @@
   .empty :global(.cat) { margin-bottom: 14px; }
   .empty .outline { margin-top: 16px; }
 
-  .banner { display: flex; align-items: center; gap: 18px; margin-top: 48px; padding: 22px 0; border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); }
-  .banner-icon { flex: none; color: var(--text); }
+  .banner { display: flex; align-items: center; gap: 18px; margin-top: 48px; padding: 18px 20px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); }
+  .banner-icon { flex: none; color: var(--accent); }
   .banner-text { flex: 1; min-width: 0; }
   .banner h3 { margin: 0; font-size: var(--fs-day); font-weight: 500; }
   .banner p { margin: 4px 0 0; font-size: var(--fs-meta); color: var(--muted); }
-  .text-button { display: inline-flex; align-items: center; gap: 8px; background: none; border: 0; padding: 6px 0; font: inherit; font-size: var(--fs-body); font-weight: 500; color: var(--text); cursor: pointer; white-space: nowrap; }
+  .text-button { display: inline-flex; align-items: center; gap: 8px; background: none; border: 0; padding: 6px 0; font: inherit; font-size: var(--fs-body); font-weight: 500; color: var(--accent); cursor: pointer; white-space: nowrap; }
   .text-button:hover svg { transform: translateX(2px); }
   .text-button svg { transition: transform 150ms ease; }
 </style>

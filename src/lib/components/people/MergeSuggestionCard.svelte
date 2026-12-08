@@ -25,15 +25,16 @@
 </section>
 
 <style>
-  .suggestion { display: flex; align-items: center; gap: 20px; padding: 18px 0; border-top: 1px solid var(--hairline); border-bottom: 1px solid var(--hairline); flex-wrap: wrap; }
-  .faces { display: flex; gap: var(--photo-gap); }
-  .face { width: 56px; height: 56px; overflow: hidden; display: block; }
+  .suggestion { display: flex; align-items: center; gap: 20px; padding: 16px 20px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); flex-wrap: wrap; }
+  .faces { display: flex; gap: 8px; }
+  .face { width: 56px; height: 56px; overflow: hidden; display: block; border-radius: 50%; }
   .text { flex: 1; min-width: 200px; }
   h3 { margin: 0; font-size: var(--fs-day); font-weight: 500; }
   p { margin: 4px 0 0; font-size: var(--fs-meta); color: var(--muted); }
   .actions { display: flex; gap: 8px; }
   button { font: inherit; font-size: var(--fs-body); padding: 7px 14px; border-radius: var(--radius-control); cursor: pointer; }
-  .primary { background: var(--text); color: var(--bg); border: 1px solid var(--text); }
+  .primary { background: var(--accent); color: var(--on-accent); border: 1px solid var(--accent); }
+  button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
   .secondary { background: none; color: var(--text); border: 1px solid var(--hairline); }
   .secondary:hover:not(:disabled) { background: var(--surface-hover); }
   button:disabled { opacity: 0.6; cursor: default; }
