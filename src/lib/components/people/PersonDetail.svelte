@@ -6,6 +6,7 @@
   import type { Photo } from '../../types';
   import LazyPreview from '../LazyPreview.svelte';
   import Menu from './Menu.svelte';
+  import PortraitCrop from './PortraitCrop.svelte';
   import FaceViewer from './FaceViewer.svelte';
   import SplitView from './SplitView.svelte';
   import { batchReview, loadPersonFaces, plural, shortDate, type MenuItem, type PersonCard, type PersonFace } from '../../peopleTypes';
@@ -149,6 +150,7 @@
   </button>
 
   <header>
+    <span class="avatar"><PortraitCrop face={person.cover} expand={1.7} alt="" /></span>
     <div class="heading">
       {#if editing}
         <input bind:this={nameInput} bind:value={draft} class="name-input" aria-label="Name"
@@ -224,8 +226,10 @@
   .detail.top { padding: 32px 0 0; }
   .back { display: inline-flex; align-items: center; gap: 4px; padding: 4px 0; margin-bottom: 20px; background: none; border: 0; font: inherit; font-size: var(--fs-body); color: var(--muted); cursor: pointer; }
   .back:hover { color: var(--text); }
-  header { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; }
-  .heading { min-width: 0; }
+  header { display: flex; align-items: center; gap: 24px; }
+  .avatar { width: 96px; height: 96px; flex: none; border-radius: 50%; overflow: hidden; background: var(--placeholder); }
+  .heading { min-width: 0; flex: 1; }
+  header > :global(.menu) { align-self: flex-start; }
   h1 { margin: 0; font-size: var(--fs-title); font-weight: 600; line-height: 1.15; letter-spacing: -0.01em; }
   .name { padding: 0; border: 0; background: none; font: inherit; color: var(--text); cursor: text; text-align: left; }
   .name.unnamed { color: var(--muted); }
@@ -234,7 +238,7 @@
   .toolbar { display: flex; align-items: flex-end; justify-content: space-between; gap: 16px; margin: 28px 0 20px; border-bottom: 1px solid var(--hairline); flex-wrap: wrap; }
   .tabs { display: flex; gap: 28px; }
   .tabs button { background: none; border: 0; border-bottom: 2px solid transparent; margin-bottom: -1px; padding: 0 0 12px; font: inherit; font-size: var(--fs-body); color: var(--muted); cursor: pointer; }
-  .tabs button.active { color: var(--text); font-weight: 500; border-bottom-color: var(--text); }
+  .tabs button.active { color: var(--accent); font-weight: 500; border-bottom-color: var(--accent); }
   .tabs span { margin-left: 6px; color: var(--muted); font-weight: 400; }
   .actions { display: flex; align-items: center; gap: 14px; padding-bottom: 10px; }
   .count { font-size: var(--fs-meta); color: var(--muted); }

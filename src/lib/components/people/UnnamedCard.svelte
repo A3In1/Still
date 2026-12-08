@@ -79,17 +79,20 @@
 </div>
 
 <style>
-  .card { min-width: 0; }
-  .image { display: block; width: 100%; aspect-ratio: 4 / 5; padding: 0; border: 0; background: none; cursor: pointer; }
-  .image:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
-  .field { position: relative; margin-top: 10px; }
-  input { width: 100%; box-sizing: border-box; padding: 6px 0; font: inherit; font-size: 16px; font-weight: 500; color: var(--text); background: none; border: 0; border-bottom: 1px solid var(--hairline); outline: none; border-radius: 0; }
-  input::placeholder { color: var(--muted); font-weight: 400; }
-  input:focus { border-bottom-color: var(--text); }
-  ul { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 4px); list-style: none; margin: 0; padding: 4px; background: var(--surface); border: 1px solid var(--hairline); border-radius: var(--radius-control); }
+  .card { min-width: 0; display: flex; flex-direction: column; align-items: center; text-align: center; }
+  .image { display: block; position: relative; width: 128px; max-width: 100%; aspect-ratio: 1; padding: 0; border: 0; border-radius: 50%; overflow: hidden; background: var(--placeholder); cursor: pointer; }
+  .image::after { content: ''; position: absolute; inset: 0; background: #000; opacity: 0; transition: opacity 150ms ease; pointer-events: none; }
+  .image:hover::after { opacity: 0.12; }
+  .image:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  .field { position: relative; width: 100%; margin-top: 10px; }
+  input { width: 100%; box-sizing: border-box; padding: 6px 0; font: inherit; font-size: 14px; font-weight: 500; text-align: center; color: var(--text); background: none; border: 0; border-bottom: 1px solid transparent; outline: none; border-radius: 0; }
+  input::placeholder { color: var(--accent); font-weight: 400; }
+  input:hover { border-bottom-color: var(--hairline); }
+  input:focus { border-bottom-color: var(--accent); }
+  ul { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 4px); list-style: none; margin: 0; padding: 4px; background: var(--surface); border: 1px solid var(--hairline); border-radius: 8px; box-shadow: var(--shadow-soft); text-align: left; }
   li button { width: 100%; display: flex; align-items: center; gap: 10px; padding: 6px 8px; border: 0; background: none; font: inherit; font-size: var(--fs-body); color: var(--text); cursor: pointer; text-align: left; border-radius: 4px; }
   li button:hover, li button.active { background: var(--surface-hover); }
-  .thumb { width: 26px; height: 26px; flex: none; overflow: hidden; }
+  .thumb { width: 26px; height: 26px; flex: none; overflow: hidden; border-radius: 50%; }
   .hint { margin-left: auto; font-size: var(--fs-label); color: var(--muted); }
   .meta { margin-top: 6px; font-size: var(--fs-meta); color: var(--muted); }
   .action { margin-left: 2px; }

@@ -784,3 +784,68 @@ pub async fn get_merge_suggestions(
     .await
     .map_err(text)?
 }
+
+#[derive(Serialize)]
+pub struct PhotoPerson {
+    pub person_id: i64,
+    pub name: String,
+    pub user_named: bool,
+    pub face: FaceRef,
+}
+
+/// The visible people in one photo (info panel), left to right; hidden people are left out.
+#[tauri::command]
+pub async fn get_photo_people(photo_id: i64, app: tauri::AppHandle) -> Result<Vec<PhotoPerson>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let hidden = state.indexer.hidden_people()?;
+        let guard = state.db_conn.lock().unwrap();
+        let conn = guard.as_ref().ok_or("DB not initialized")?;
+        let mut q = conn
+            .prepare(&format!(
+                "SELECT f.id,f.photo_id,ph.path,f.bbox,{REVISION},f.frame_ms,f.frame_source,ph.width,ph.height,f.quality,
+                        p.id,p.name,COALESCE(p.user_named,0),p.portable_id
+                 FROM faces f JOIN photos ph ON ph.id=f.photo_id JOIN people p ON p.id=f.person_id
+                 WHERE f.photo_id=?1 AND {VISIBLE_FACE}"
+            ))
+            .map_err(text)?;
+        let rows = q
+            .query_map([photo_id], |r| {
+                Ok((
+                    PhotoPerson {
+                        person_id: r.get(10)?,
+                        name: r.get(11)?,
+                        user_named: r.get::<_, i64>(12)? != 0,
+                        face: FaceRef {
+                            face_id: r.get(0)?,
+                            photo_id: r.get(1)?,
+                            photo_path: r.get(2)?,
+                            bbox: r.get(3)?,
+                            revision: r.get(4)?,
+                            frame_ms: r.get(5)?,
+                            frame_source: r.get(6)?,
+                            photo_width: r.get(7)?,
+                            photo_height: r.get(8)?,
+                            quality: r.get(9)?,
+                        },
+                    },
+                    r.get::<_, Option<String>>(13)?,
+                ))
+            })
+            .map_err(text)?;
+        let mut people = Vec::new();
+        for row in rows {
+            let (person, uuid) = row.map_err(text)?;
+            if !uuid.is_some_and(|u| hidden.contains(&u)) { people.push(person); }
+        }
+        // Left to right, by the face box's x1.
+        people.sort_by(|a, b| bbox_x(&a.face.bbox).total_cmp(&bbox_x(&b.face.bbox)));
+        Ok(people)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn bbox_x(bbox: &str) -> f64 {
+    bbox.trim_start_matches('[').split(',').next().and_then(|v| v.trim().parse().ok()).unwrap_or(0.0)
+}

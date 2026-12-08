@@ -18,4 +18,4 @@
 <!-- svelte-ignore a11y-media-has-caption -->
 <video bind:this={video} {src} controls playsinline preload="auto" on:loadeddata={start} on:error={() => error = reasons[video.error?.code ?? 0] || 'The video could not be played.'} on:click|stopPropagation></video>
 {#if error}<p role="status">{error}</p>{/if}
-<style>video{max-width:90vw;max-height:90vh;outline:none;border-radius:4px}p{position:absolute;bottom:24px;color:white;background:#222;padding:8px 12px;border-radius:6px}</style>
+<style>video{max-width:100%;max-height:100%;outline:none;border-radius:4px}p{position:absolute;bottom:24px;color:white;background:#222;padding:8px 12px;border-radius:6px}</style>

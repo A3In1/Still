@@ -3,7 +3,7 @@ import type { LayoutItem, Photo, TimelineDay } from '../../types';
 import { dateKey, formatDayHeader, formatShortDay } from '../../utils';
 import { aspectOf } from './thumbs';
 
-export const GAP = 6;
+export const GAP = 4; // keep in sync with --photo-gap
 export const YEAR_HEADER_H = 64;
 export const YEAR_TOP_MARGIN = 24;
 export const DAY_HEADER_H = 46;
@@ -177,4 +177,13 @@ export function buildTimeline(
   }
   flush();
   return { items, height: y, dayY, yearY };
+}
+
+/** Items whose vertical span meets [top, bottom]; items are sorted by y (binary search for the first). */
+export function itemsBetween(items: LayoutItem[], top: number, bottom: number): LayoutItem[] {
+  let lo = 0, hi = items.length;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (items[m].y + items[m].height < top) lo = m + 1; else hi = m; }
+  let end = lo;
+  while (end < items.length && items[end].y <= bottom) end++;
+  return items.slice(lo, end);
 }

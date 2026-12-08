@@ -57,7 +57,7 @@
   ul { list-style: none; margin: 0; padding: 4px 12px; overflow-y: auto; flex: 1; }
   li button { width: 100%; display: flex; align-items: center; gap: 12px; padding: 6px 10px; border: 0; background: none; font: inherit; color: var(--text); cursor: pointer; text-align: left; border-radius: var(--radius-control); }
   li button:hover { background: var(--surface-hover); }
-  .thumb { width: 40px; height: 40px; flex: none; overflow: hidden; }
+  .thumb { width: 40px; height: 40px; flex: none; overflow: hidden; border-radius: 50%; }
   .label { display: flex; flex-direction: column; min-width: 0; }
   .name { font-size: var(--fs-body); font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .meta { font-size: var(--fs-label); color: var(--muted); }

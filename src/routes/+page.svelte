@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { gridSize, setGridSize } from '$lib/gridSize';
+  import { gridSize, stepGridSize } from '$lib/gridSize';
   import { onMount, tick } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
@@ -156,6 +156,13 @@
   let grid: PhotoGrid | undefined;
   let activeYear: number | null = null;
   let paletteOpen = false;
+  // Sidebar rail (☰ in the TopBar); remembered between launches.
+  let sidebarCollapsed = false;
+  try { sidebarCollapsed = localStorage.getItem('sidebarCollapsed') === '1'; } catch {}
+  function toggleSidebar() {
+    sidebarCollapsed = !sidebarCollapsed;
+    try { localStorage.setItem('sidebarCollapsed', sidebarCollapsed ? '1' : '0'); } catch {}
+  }
   let initialPersonId: number | null = null;
   let peopleKey = 0;
 
@@ -184,7 +191,7 @@
     viewMode = 'people';
   }
 
-  const setDensity = setGridSize;
+  const setDensity = stepGridSize;
   $: density = $gridSize;
 
   function onKeydown(e: KeyboardEvent) {
@@ -238,6 +245,9 @@
     let refresh: ReturnType<typeof setTimeout> | undefined;
     let unlisten: (() => void) | undefined;
     const stopStatus = startStatusListeners();
+    // The viewer's info panel asks for a person page (InfoPanel → People row).
+    const onOpenPerson = (e: Event) => openPerson((e as CustomEvent<number>).detail);
+    window.addEventListener('still:open-person', onOpenPerson);
 
     void (async () => {
       try {
@@ -262,7 +272,7 @@
       invoke('initialize_indexing', { legacyPath: saved }).catch((e) => console.error(e));
     })();
 
-    return () => { disposed = true; unlisten?.(); clearTimeout(refresh); stopStatus(); };
+    return () => { disposed = true; unlisten?.(); clearTimeout(refresh); stopStatus(); window.removeEventListener('still:open-person', onOpenPerson); };
   });
 </script>
 
@@ -276,15 +286,17 @@
   <div class="app-shell"><Onboarding onChosen={chooseFirstFolder} /></div>
 {:else}
   <div class="app-shell">
-    <Sidebar bind:viewMode activeYear={viewMode === 'photos' && photosTab === 'all' && !searchQuery ? activeYear : null} onYear={jumpToYear} onAllYears={showAllYears} />
+    <TopBar
+      query={searchQuery}
+      collapsed={sidebarCollapsed}
+      onToggleMenu={toggleSidebar}
+      onOpenSearch={() => (paletteOpen = true)}
+      onImport={() => void importPhotos()}
+      onSettings={() => (viewMode = 'settings')}
+    />
 
     <div class="main-area">
-      <TopBar
-        query={searchQuery}
-        onOpenSearch={() => (paletteOpen = true)}
-        onImport={() => void importPhotos()}
-        onSettings={() => (viewMode = 'settings')}
-      />
+      <Sidebar bind:viewMode collapsed={sidebarCollapsed} activeYear={viewMode === 'photos' && photosTab === 'all' && !searchQuery ? activeYear : null} onYear={jumpToYear} onAllYears={showAllYears} />
 
       <div class="content-area">
         {#if viewMode === 'photos'}
@@ -389,8 +401,10 @@
   :global(*, *::before, *::after) { box-sizing: border-box; }
   :global(body) { margin: 0; padding: 0; overflow: hidden; }
 
+  /* TopBar spans the window; sidebar + content sit below it. No transform/filter here: the selection bar is position: fixed. */
   .app-shell {
     display: flex;
+    flex-direction: column;
     width: 100vw;
     height: 100vh;
     overflow: hidden;
@@ -398,8 +412,8 @@
     color: var(--text);
     font-family: var(--font);
   }
-  .main-area { flex: 1; display: flex; flex-direction: column; overflow: hidden; min-width: 0; }
-  .content-area { flex: 1; overflow: hidden; display: flex; min-height: 0; }
+  .main-area { flex: 1; display: flex; overflow: hidden; min-height: 0; }
+  .content-area { flex: 1; overflow: hidden; display: flex; min-width: 0; }
   .zoom-scroll { flex: 1; overflow-y: auto; padding: 0 var(--gutter); }
   .zoom-empty { color: var(--muted); font-size: var(--fs-body); }
 
