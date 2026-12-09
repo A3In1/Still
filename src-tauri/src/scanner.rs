@@ -13,7 +13,9 @@ pub static GEOCODER: std::sync::LazyLock<ReverseGeocoder> = std::sync::LazyLock:
 /// the same zone the timeline and date editor display in.
 pub fn local_timestamp(naive: chrono::NaiveDateTime) -> Option<i64> {
     use chrono::TimeZone;
-    chrono::Local.from_local_datetime(&naive).earliest().map(|d| d.timestamp())
+    // A spring-forward gap time does not exist; read it as the hour after, as clocks do.
+    let at = |t| chrono::Local.from_local_datetime(&t).earliest();
+    at(naive).or_else(|| at(naive + chrono::Duration::hours(1))).map(|d| d.timestamp())
 }
 
 const PHOTO_EXTS: &[&str] = &[
@@ -101,15 +103,6 @@ pub fn face_cache_path(
 /// Returns the thumb path on success.
 fn generate_photo_thumb(path: &std::path::Path, thumb_dir: &std::path::Path) -> Option<Thumbnail> {
     let thumb_path = thumbnail_cache_path(path, thumb_dir)?;
-
-    // Skip if already cached
-    if thumb_path.exists() {
-        return Some(Thumbnail {
-            path: thumb_path.to_string_lossy().into_owned(),
-            thumbhash: None,
-        });
-    }
-
     let img = crate::media::decode::open_oriented(path, Some(THUMB_SIZE)).ok()?;
     let hash = thumbhash(&img);
     let temporary = crate::media::cache::temporary(&thumb_path);
@@ -144,14 +137,6 @@ pub fn thumbhash(image: &image::DynamicImage) -> String {
 /// Falls back to None if ffmpeg not installed.
 fn generate_video_thumb(path: &std::path::Path, thumb_dir: &std::path::Path) -> Option<Thumbnail> {
     let thumb_path = thumbnail_cache_path(path, thumb_dir)?;
-
-    if thumb_path.exists() {
-        return Some(Thumbnail {
-            path: thumb_path.to_string_lossy().into_owned(),
-            thumbhash: None,
-        });
-    }
-
     let temporary = crate::media::cache::temporary(&thumb_path);
     #[cfg(target_os = "macos")]
     {
@@ -250,7 +235,17 @@ pub fn update_metadata(
     new_description: Option<String>,
 ) -> Result<(), String> {
     let p = std::path::Path::new(path);
-    let mut metadata = Metadata::new_from_path(p).unwrap_or_else(|_| Metadata::new());
+    let mut bytes = std::fs::read(p).map_err(|e| e.to_string())?;
+    let kind = little_exif::filetype::FileExtension::auto_detect(&mut std::io::Cursor::new(&bytes))
+        .ok_or("Metadata can't be edited in this format")?;
+    // little_exif also fails on EXIF it cannot decode; starting fresh then would erase the original's tags.
+    let mut metadata = match Metadata::new_from_vec(&bytes, kind) {
+        Ok(m) => m,
+        Err(e) => match ExifReader::new().read_from_container(&mut std::io::Cursor::new(&bytes)) {
+            Err(exif::Error::NotFound(_)) => Metadata::new(),
+            _ => return Err(format!("Cannot read existing metadata: {e}")),
+        },
+    };
     let mut modified = false;
 
     if let Some(mut date_str) = new_date {
@@ -287,7 +282,17 @@ pub fn update_metadata(
     }
 
     if modified {
-        metadata.write_to_file(p).map_err(|e| e.to_string())?;
+        metadata.write_to_vec(&mut bytes, kind).map_err(|e| e.to_string())?;
+        // Same temp-then-rename as edit::replace_atomically: a crash never leaves a half-written original.
+        let name = p.file_name().ok_or("Invalid path")?.to_string_lossy();
+        let temp = p.with_file_name(format!(".{name}.still-part"));
+        let written = std::fs::write(&temp, &bytes)
+            .and_then(|_| std::fs::File::open(&temp)?.sync_all())
+            .and_then(|_| std::fs::rename(&temp, p));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        written.map_err(|e| e.to_string())?;
     }
 
     Ok(())
@@ -462,13 +467,6 @@ fn convert_gps(val: &Value, ref_str: &str) -> Option<f64> {
         decimal = -decimal;
     }
     Some(decimal)
-}
-
-/// Face coordinates and previews share EXIF-oriented image coordinates.
-pub fn open_oriented(
-    path: impl AsRef<std::path::Path>,
-) -> Result<image::DynamicImage, image::ImageError> {
-    crate::media::decode::open_oriented(path.as_ref(), None)
 }
 
 /// Locate cached previews without decoding an image or taking the generation lock.
