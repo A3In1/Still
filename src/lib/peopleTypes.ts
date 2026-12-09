@@ -13,8 +13,6 @@ export type FaceRef = {
   photo_width: number | null;
   photo_height: number | null;
   quality: number | null;
-  /** Stored crop, when the backend has one. */
-  thumbnail_b64?: string | null;
 };
 
 export type PhotoRef = {
@@ -65,7 +63,6 @@ export type PersonFace = {
   frame_ms?: number | null;
   frame_source?: string | null;
   source_revision: string;
-  thumbnail_b64?: string | null;
 };
 
 export type FaceStatus = { running: boolean; processed: number; failed: number; message: string };

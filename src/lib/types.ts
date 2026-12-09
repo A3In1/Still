@@ -75,19 +75,4 @@ export type PhotoCursor = { ts: number; id: number };
 /** Where the timeline should scroll to. `ts` is the newest timestamp of the target range. */
 export type JumpTarget = { ts: number; year: number; month?: number | null; dateKey?: string | null };
 
-export type FaceRecord = {
-  id: number;
-  photo_id: number;
-  photo_path: string;
-  person_id: number | null;
-  bbox: string;
-  confidence: number;
-  frame_ms?: number | null;
-  frame_source?: string | null;
-  source_revision: string;
-  thumbnail_b64?: string | null;
-  src?: string;
-  full_src?: string;
-};
-
 export type PhotosTab = 'all' | 'months' | 'years';

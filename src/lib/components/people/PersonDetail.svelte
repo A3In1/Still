@@ -205,7 +205,7 @@
     <div class="grid faces">
       {#each list.slice(0, shown) as face (mode + face.id)}
           <button class="tile" class:selected={selected.has(face.id)} aria-pressed={selected.has(face.id)} on:click={() => toggle(face.id)} on:dblclick={() => openFace(face)}>
-            <LazyPreview path={face.photo_path} bbox={face.bbox} revision={face.source_revision} frameMs={face.frame_ms} frameSource={face.frame_source} saved={face.thumbnail_b64} alt="Face" />
+            <LazyPreview path={face.photo_path} bbox={face.bbox} revision={face.source_revision} frameMs={face.frame_ms} frameSource={face.frame_source} alt="Face" />
             <span class="check" aria-hidden="true">
               {#if selected.has(face.id)}<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5 10 17l9-10" /></svg>{/if}
             </span>

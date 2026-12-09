@@ -41,6 +41,8 @@
   let focusFirstUnnamed = false;
   let root: HTMLDivElement;
   let gridScroll = 0;
+  // Unnamed groups can number in the thousands; render them in pages.
+  let unnamedLimit = 200;
 
   // ---- initial person (from the shell) ----
   let appliedInitial: number | null = null;
@@ -409,12 +411,15 @@
           </div>
         {:else}
           <div class="unnamed-grid">
-            {#each unnamed as cluster, i (cluster.id)}
+            {#each unnamed.slice(0, unnamedLimit) as cluster, i (cluster.id)}
               <UnnamedCard {cluster} {named} autofocus={focusFirstUnnamed && i === 0}
                 onOpen={() => openPerson(cluster.id)}
                 onSubmit={(name, existing) => nameCluster(cluster, name, existing)} />
             {/each}
           </div>
+          {#if unnamed.length > unnamedLimit}
+            <div class="more"><button class="outline" on:click={() => unnamedLimit += 200}>Show more</button></div>
+          {/if}
         {/if}
       {/if}
 
@@ -504,6 +509,7 @@
   .empty-title { color: var(--text); font-family: var(--font-round); font-size: 17px; font-weight: 600; }
   .empty :global(.cat) { margin-bottom: 14px; }
   .empty .outline { margin-top: 16px; }
+  .more { display: flex; justify-content: center; margin-top: 32px; }
 
   .banner { display: flex; align-items: center; gap: 18px; margin-top: 48px; padding: 18px 20px; border: 1px solid var(--hairline); border-radius: 8px; background: var(--surface); }
   .banner-icon { flex: none; color: var(--accent); }
