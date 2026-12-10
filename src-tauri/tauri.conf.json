@@ -23,7 +23,7 @@
       "assetProtocol": {
         "enable": true,
         "scope": [
-          "**"
+          "$APPCACHE/**"
         ]
       }
     }
@@ -39,7 +39,7 @@
       "icons/icon.ico"
     ],
     "resources": {
-      "resources/face-runtime/": "face-runtime/"
+      "resources/models/": "models/"
     },
     "createUpdaterArtifacts": true,
     "macOS": {

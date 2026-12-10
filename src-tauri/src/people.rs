@@ -706,10 +706,14 @@ pub async fn merge_people(source_id: i64, target_id: i64, app: tauri::AppHandle)
         };
         let (source_name, source_named) = person(source_id)?;
         let (_, target_named) = person(target_id)?;
+        // Also confirm the target's automatic faces in photos both people share (someone holding a
+        // photo of themselves): otherwise the one-person-per-photo rule (face_worker
+        // split_same_photo) drops them again and the merge looks undone.
         let faces: Vec<i64> = catalog
-            .prepare("SELECT id FROM faces WHERE person_id=?1 AND retired=0 ORDER BY id")
+            .prepare("SELECT id FROM faces WHERE retired=0 AND (person_id=?1 OR (person_id=?2 AND assignment_source IN ('automatic','cluster')
+                AND photo_id IN (SELECT photo_id FROM faces WHERE person_id=?1 AND retired=0))) ORDER BY id")
             .map_err(text)?
-            .query_map([source_id], |r| r.get(0))
+            .query_map([source_id, target_id], |r| r.get(0))
             .map_err(text)?
             .collect::<rusqlite::Result<_>>()
             .map_err(text)?;

@@ -10,6 +10,7 @@ pub mod stacks;
 pub mod edit;
 pub mod indexing;
 pub mod media;
+pub mod ml;
 pub mod people;
 pub mod quality;
 pub mod scanner;
@@ -46,7 +47,6 @@ pub struct PhotoRecord {
     pub height: Option<u32>,
     pub size: Option<i64>,
     pub media_type: String,
-    pub thumb_path: Option<String>,
     pub duration: Option<i64>,
     pub source_revision: String,
     pub media_subtype: String,
@@ -123,6 +123,7 @@ pub(crate) fn reconcile(app: &tauri::AppHandle, path: &std::path::Path) -> index
     }
     face_worker::schedule(app);
     media::warm::schedule(app);
+    ml::pass::schedule(app);
     report
 }
 
@@ -142,6 +143,9 @@ fn start_watcher(path: String, app: tauri::AppHandle) -> Result<(), String> {
         Err(_e) if state.indexer.roots()?.contains(&path) => std::path::PathBuf::from(&path),
         Err(e) => return Err(e),
     };
+    app.asset_protocol_scope()
+        .allow_directory(&root, true)
+        .map_err(|e| e.to_string())?;
     let key = root.to_string_lossy().to_string();
     let mut watchers = state.watchers.lock().unwrap();
     if watchers.contains_key(&key) {
@@ -155,7 +159,9 @@ fn start_watcher(path: String, app: tauri::AppHandle) -> Result<(), String> {
                 if !e.kind.is_access()
                     && e.paths
                         .iter()
-                        .any(|p| !p.components().any(|c| c.as_os_str() == ".data")) =>
+                        .any(|p| !p.components().any(|c| c.as_os_str() == ".data")
+                            // Dot files (Finder's .DS_Store, editor temp files) are never photos.
+                            && !p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'))) =>
             {
                 flag.store(true, Ordering::Release);
             }
@@ -243,13 +249,13 @@ fn haversine(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     r * c
 }
 
-const PHOTO_COLUMNS: &str = "id, path, COALESCE(taken_at, mtime), city, country, lat, lng, width, height, size+COALESCE((SELECT partner.size FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),0), COALESCE(media_type,'photo'), thumb_path, duration, COALESCE(fs_mtime_ns,'')||COALESCE((SELECT ':'||partner.fs_mtime_ns FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),''),media_subtype,pair_role,paired_id,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,thumbhash,projection,favorite,archived,trashed_at,stack_id,stack_role,
+const PHOTO_COLUMNS: &str = "id, path, COALESCE(taken_at, mtime), city, country, lat, lng, width, height, size+COALESCE((SELECT partner.size FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),0), COALESCE(media_type,'photo'), duration, COALESCE(fs_mtime_ns,'')||COALESCE((SELECT ':'||partner.fs_mtime_ns FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),''),media_subtype,pair_role,paired_id,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,thumbhash,projection,favorite,archived,trashed_at,stack_id,stack_role,
     CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND s.available=1 AND s.excluded=0) END,
     stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND s.available=1 AND s.excluded=0)";
 /// Everything in the library (People, search); the Timeline additionally hides archived items.
 /// Trashed items have excluded=2, so both exclude them.
 /// Hidden stack members (burst frames, RAW halves) are reached through their cover.
-const LIBRARY: &str = "available=1 AND excluded=0 AND COALESCE(pair_role,'')<>'motion' AND COALESCE(stack_role,'cover')='cover'";
+pub(crate) const LIBRARY: &str = "available=1 AND excluded=0 AND COALESCE(pair_role,'')<>'motion' AND COALESCE(stack_role,'cover')='cover'";
 const VISIBLE: &str = "available=1 AND excluded=0 AND archived=0 AND COALESCE(pair_role,'')<>'motion' AND COALESCE(stack_role,'cover')='cover'";
 const TIMELINE: &str = "ORDER BY COALESCE(taken_at, mtime) DESC, id DESC";
 
@@ -266,31 +272,30 @@ fn photo_row(row: &rusqlite::Row) -> rusqlite::Result<PhotoRecord> {
         height: row.get(8)?,
         size: row.get(9)?,
         media_type: row.get(10)?,
-        thumb_path: row.get(11)?,
-        duration: row.get(12)?,
-        source_revision: row.get(13)?,
-        media_subtype: row.get(14)?,
-        pair_role: row.get(15)?,
-        paired_id: row.get(16)?,
-        content_id: row.get(17)?,
-        still_time_ms: row.get(18)?,
-        motion_offset: row.get(19)?,
-        motion_length: row.get(20)?,
-        frame_count: row.get(21)?,
-        anim_duration_ms: row.get(22)?,
-        live_effect: row.get(23)?,
-        key_time_ms: row.get(24)?,
-        color_profile: row.get(25)?,
-        hdr: row.get(26)?,
-        thumbhash: row.get(27)?,
-        projection: row.get(28)?,
-        favorite: row.get(29)?,
-        archived: row.get(30)?,
-        trashed_at: row.get(31)?,
-        stack_id: row.get(32)?,
-        stack_role: row.get(33)?,
-        stack_count: row.get(34)?,
-        stack_raw: row.get::<_, Option<bool>>(35)?.unwrap_or(false),
+        duration: row.get(11)?,
+        source_revision: row.get(12)?,
+        media_subtype: row.get(13)?,
+        pair_role: row.get(14)?,
+        paired_id: row.get(15)?,
+        content_id: row.get(16)?,
+        still_time_ms: row.get(17)?,
+        motion_offset: row.get(18)?,
+        motion_length: row.get(19)?,
+        frame_count: row.get(20)?,
+        anim_duration_ms: row.get(21)?,
+        live_effect: row.get(22)?,
+        key_time_ms: row.get(23)?,
+        color_profile: row.get(24)?,
+        hdr: row.get(25)?,
+        thumbhash: row.get(26)?,
+        projection: row.get(27)?,
+        favorite: row.get(28)?,
+        archived: row.get(29)?,
+        trashed_at: row.get(30)?,
+        stack_id: row.get(31)?,
+        stack_role: row.get(32)?,
+        stack_count: row.get(33)?,
+        stack_raw: row.get::<_, Option<bool>>(34)?.unwrap_or(false),
     })
 }
 
@@ -340,12 +345,16 @@ fn get_photos(
     let conn = guard.as_ref().ok_or("Database not initialized")?;
     let query_str = query.unwrap_or_default().trim().to_lowercase();
     let tokens = search_tokens(&query_str);
-    if tokens.is_empty() {
+    if query_str.is_empty() {
         return photos_where(
             conn,
             &format!("{VISIBLE} {TIMELINE} LIMIT ?1 OFFSET ?2"),
             rusqlite::params![limit as i64, offset as i64],
         );
+    }
+    // A punctuation-only query has no words to match.
+    if tokens.is_empty() {
+        return Ok(Vec::new());
     }
     let fts = fts_match(&tokens, None);
     // A query naming a city also matches photos within 50 km of it.
@@ -864,6 +873,16 @@ async fn get_face_thumbnail(
     .map_err(|e| e.to_string())?
 }
 
+/// Rejects paths outside every library root, so the webview cannot rewrite or rename arbitrary files.
+fn in_library(state: &AppState, path: &str) -> Result<(), String> {
+    let p = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    if state.indexer.roots()?.iter().any(|root| p.starts_with(root)) {
+        Ok(())
+    } else {
+        Err("This file is not in the library".into())
+    }
+}
+
 #[tauri::command]
 async fn update_image_metadata(
     path: String,
@@ -876,7 +895,17 @@ async fn update_image_metadata(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _guard = state.indexer.gate.lock().unwrap();
-        scanner::update_metadata(&path, new_date.clone(), new_lat, new_lng, new_description)?;
+        in_library(&state, &path)?;
+        // Validate everything before the file is written, so a bad date cannot leave it changed but unindexed.
+        let taken_at = match &new_date {
+            Some(date) => {
+                let date = if date.len() == 16 { format!("{date}:00") } else { date.clone() };
+                let dt = chrono::NaiveDateTime::parse_from_str(&date.replace('T', " "), "%Y-%m-%d %H:%M:%S")
+                    .map_err(|e| e.to_string())?;
+                Some(scanner::local_timestamp(dt).ok_or("Date does not exist in this time zone")?)
+            }
+            None => None,
+        };
         let p = std::path::Path::new(&path);
         let dir = p.parent().ok_or("Invalid photo path")?;
         let local = indexing::open_folder(dir)?;
@@ -884,18 +913,13 @@ async fn update_image_metadata(
             .file_name()
             .and_then(|n| n.to_str())
             .ok_or("Invalid filename")?;
+        scanner::update_metadata(&path, new_date, new_lat, new_lng, new_description)?;
         let mut resolved_location = None;
-        if let Some(mut date) = new_date {
-            if date.len() == 16 {
-                date.push_str(":00");
-            }
-            let dt =
-                chrono::NaiveDateTime::parse_from_str(&date.replace('T', " "), "%Y-%m-%d %H:%M:%S")
-                    .map_err(|e| e.to_string())?;
+        if let Some(taken_at) = taken_at {
             local
                 .execute(
                     "UPDATE photos SET taken_at=?1 WHERE path=?2",
-                    rusqlite::params![scanner::local_timestamp(dt).ok_or("Date does not exist in this time zone")?, filename],
+                    rusqlite::params![taken_at, filename],
                 )
                 .map_err(|e| e.to_string())?;
         }
@@ -931,6 +955,7 @@ async fn rename_image(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<AppState>();
         let _guard = state.indexer.gate.lock().unwrap();
+        in_library(&state, &old_path)?;
         let p = std::path::Path::new(&old_path);
         let dir = p.parent().ok_or("Invalid path")?;
         let candidate = std::path::Path::new(&new_name);
@@ -944,7 +969,8 @@ async fn rename_image(
             return Err("Enter a filename without directory components".into());
         }
         let mut name = new_name;
-        if !name.contains('.') {
+        // "Dad v1.5" has a dot but no photo extension; without one the file would leave the library.
+        if !scanner::is_supported(std::path::Path::new(&name)) {
             if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
                 name = format!("{name}.{ext}");
             }
@@ -1040,6 +1066,10 @@ pub fn run() {
                     .to_str()
                     .ok_or("Invalid cache path")?,
             )?;
+            // The asset protocol serves the app cache (tauri.conf.json) plus the library roots.
+            for root in indexer.roots().map_err(std::io::Error::other)? {
+                app.asset_protocol_scope().allow_directory(root, true)?;
+            }
             scanner::prepare_thumbnail_cache(&conn)?;
             indexing::prepare_search(&conn).map_err(std::io::Error::other)?;
             app.manage(AppState {

@@ -1,6 +1,5 @@
 use exif::{In, Reader as ExifReader, Tag, Value};
 use little_exif::exif_tag::ExifTag;
-use little_exif::metadata::Metadata;
 use little_exif::rational::uR64;
 use reverse_geocoder::ReverseGeocoder;
 use std::time::SystemTime;
@@ -236,16 +235,9 @@ pub fn update_metadata(
 ) -> Result<(), String> {
     let p = std::path::Path::new(path);
     let mut bytes = std::fs::read(p).map_err(|e| e.to_string())?;
-    let kind = little_exif::filetype::FileExtension::auto_detect(&mut std::io::Cursor::new(&bytes))
-        .ok_or("Metadata can't be edited in this format")?;
-    // little_exif also fails on EXIF it cannot decode; starting fresh then would erase the original's tags.
-    let mut metadata = match Metadata::new_from_vec(&bytes, kind) {
-        Ok(m) => m,
-        Err(e) => match ExifReader::new().read_from_container(&mut std::io::Cursor::new(&bytes)) {
-            Err(exif::Error::NotFound(_)) => Metadata::new(),
-            _ => return Err(format!("Cannot read existing metadata: {e}")),
-        },
-    };
+    let (mut metadata, kind) = crate::edit::writable_metadata(p, &bytes)?;
+    // little_exif rewrites a PNG's XMP chunk and breaks it (badly on a second pass); the original goes back below.
+    let xmp = png_xmp(&bytes).map(|r| bytes[r].to_vec());
     let mut modified = false;
 
     if let Some(mut date_str) = new_date {
@@ -253,7 +245,12 @@ pub fn update_metadata(
         if date_str.len() == 16 {
             date_str.push_str(":00");
         }
-        metadata.set_tag(ExifTag::DateTimeOriginal(date_str.clone()));
+        let naive = chrono::NaiveDateTime::parse_from_str(&date_str, "%Y:%m:%d %H:%M:%S").map_err(|e| e.to_string())?;
+        let at = local_timestamp(naive).ok_or("Date does not exist in this time zone")?;
+        // The Mac's offset for that date, so the file reads back as the instant the index stores.
+        let offset = chrono::FixedOffset::east_opt((naive.and_utc().timestamp() - at) as i32).ok_or("Invalid time zone offset")?;
+        metadata.set_tag(ExifTag::DateTimeOriginal(date_str));
+        metadata.set_tag(ExifTag::OffsetTimeOriginal(offset.to_string()));
         modified = true;
     }
 
@@ -283,19 +280,24 @@ pub fn update_metadata(
 
     if modified {
         metadata.write_to_vec(&mut bytes, kind).map_err(|e| e.to_string())?;
-        // Same temp-then-rename as edit::replace_atomically: a crash never leaves a half-written original.
-        let name = p.file_name().ok_or("Invalid path")?.to_string_lossy();
-        let temp = p.with_file_name(format!(".{name}.still-part"));
-        let written = std::fs::write(&temp, &bytes)
-            .and_then(|_| std::fs::File::open(&temp)?.sync_all())
-            .and_then(|_| std::fs::rename(&temp, p));
-        if written.is_err() {
-            let _ = std::fs::remove_file(&temp);
+        if let (Some(old), Some(new)) = (xmp, png_xmp(&bytes)) {
+            bytes.splice(new, old);
         }
-        written.map_err(|e| e.to_string())?;
+        // mtime moves by 1 ms only: files dated by mtime keep their place, caches still see the change.
+        crate::edit::replace_atomically(p, &bytes, Some(p))?;
     }
 
     Ok(())
+}
+
+/// Byte range of a PNG's XMP text chunk: length, type, data and CRC.
+fn png_xmp(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
+    if !bytes.starts_with(b"\x89PNG") {
+        return None;
+    }
+    let at = bytes.windows(26).position(|w| &w[8..] == b"XML:com.adobe.xmp\0")?;
+    let len = u32::from_be_bytes(bytes[at..at + 4].try_into().ok()?) as usize;
+    Some(at..at + 12 + len).filter(|r| r.end <= bytes.len())
 }
 
 pub fn parse_single_file(
@@ -362,7 +364,15 @@ pub fn parse_single_file(
                     if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S")
                         .or_else(|_| chrono::NaiveDateTime::parse_from_str(&s, "%Y:%m:%d %H:%M:%S"))
                     {
-                        taken_at = local_timestamp(parsed);
+                        // An EXIF offset makes the wall-clock time an exact instant; without one, read it in the Mac's zone.
+                        let offset = exif
+                            .get_field(Tag::OffsetTimeOriginal, In::PRIMARY)
+                            .or_else(|| exif.get_field(Tag::OffsetTime, In::PRIMARY))
+                            .and_then(|f| f.display_value().to_string().replace('"', "").parse::<chrono::FixedOffset>().ok());
+                        taken_at = match offset {
+                            Some(offset) => parsed.and_local_timezone(offset).single().map(|d| d.timestamp()),
+                            None => local_timestamp(parsed),
+                        };
                     }
                 }
 
@@ -400,7 +410,6 @@ pub fn parse_single_file(
                 taken_at = local_timestamp(parsed);
             }
         }
-        let thumb_path = None; // Preview decoding is lazy and independent of metadata indexing.
 
         MediaRecord {
             path: path.to_string_lossy().to_string(),
@@ -414,12 +423,10 @@ pub fn parse_single_file(
             width,
             height,
             media_type: "photo".to_string(),
-            thumb_path,
             duration: None,
         }
     } else {
         // Video
-        let thumb_path = None;
         let duration = rich.anim_duration_ms.map(|ms| ms / 1000);
 
         MediaRecord {
@@ -434,7 +441,6 @@ pub fn parse_single_file(
             width: None,
             height: None,
             media_type: "video".to_string(),
-            thumb_path,
             duration,
         }
     };
@@ -508,8 +514,53 @@ pub fn prepare_thumbnail_cache(conn: &rusqlite::Connection) -> rusqlite::Result<
         )
         .optional()?;
     if previous.as_deref() != Some(THUMB_VERSION) {
-        tx.execute("UPDATE photos SET thumbhash=NULL,thumb_path=NULL WHERE thumbhash IS NOT NULL OR thumb_path IS NOT NULL", [])?;
+        tx.execute("UPDATE photos SET thumbhash=NULL WHERE thumbhash IS NOT NULL", [])?;
         tx.execute("INSERT INTO preview_cache_version VALUES(1,?1) ON CONFLICT(singleton) DO UPDATE SET version=excluded.version", [THUMB_VERSION])?;
     }
     tx.commit()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn date_edit_writes_offset_and_keeps_png_xmp() {
+        let dir = std::env::temp_dir().join(format!("still-scanner-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wall = chrono::NaiveDate::from_ymd_opt(2024, 6, 15).unwrap().and_hms_opt(22, 0, 0).unwrap();
+        let taken_at = |p: &std::path::Path| parse_single_file(p, crate::media::decode::sniff(p)).unwrap().0.taken_at;
+
+        // Written with the Mac's offset, it reads back as the same instant the index stores.
+        let jpg = dir.join("a.jpg");
+        image::RgbImage::new(8, 8).save(&jpg).unwrap();
+        update_metadata(jpg.to_str().unwrap(), Some("2024-06-15T22:00".into()), None, None, None).unwrap();
+        assert_eq!(taken_at(&jpg), local_timestamp(wall));
+        // A camera's own offset wins over the Mac's zone.
+        let mut bytes = std::fs::read(&jpg).unwrap();
+        let mut m = little_exif::metadata::Metadata::new_from_vec(&bytes, little_exif::filetype::FileExtension::JPEG).unwrap();
+        m.set_tag(ExifTag::OffsetTimeOriginal("+09:00".into()));
+        m.write_to_vec(&mut bytes, little_exif::filetype::FileExtension::JPEG).unwrap();
+        std::fs::write(&jpg, &bytes).unwrap();
+        assert_eq!(taken_at(&jpg), Some(wall.and_utc().timestamp() - 9 * 3600));
+
+        // PNG XMP survives repeated edits byte for byte.
+        let png = dir.join("b.png");
+        image::RgbImage::new(8, 8).save(&png).unwrap();
+        let mut bytes = std::fs::read(&png).unwrap();
+        let crc = |d: &[u8]| !d.iter().fold(!0u32, |c, &b| (0..8).fold(c ^ b as u32, |c, _| if c & 1 == 1 { 0xEDB88320 ^ (c >> 1) } else { c >> 1 }));
+        let body = [b"iTXtXML:com.adobe.xmp\0\0\0\0\0".as_slice(), br#"<x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description xmlns:exif="http://ns.adobe.com/exif/1.0/" xmlns:dc="http://purl.org/dc/elements/1.1/"><exif:ISOSpeedRatings><rdf:Seq><rdf:li>500</rdf:li></rdf:Seq></exif:ISOSpeedRatings><dc:format>kept</dc:format></rdf:Description></rdf:RDF></x:xmpmeta>"#].concat();
+        let chunk = [&(body.len() as u32 - 4).to_be_bytes()[..], &body, &crc(&body).to_be_bytes()].concat();
+        let end = bytes.len() - 12; // before IEND
+        bytes.splice(end..end, chunk.clone());
+        std::fs::write(&png, &bytes).unwrap();
+        for _ in 0..2 {
+            update_metadata(png.to_str().unwrap(), Some("2024-06-15T22:00".into()), None, None, None).unwrap();
+            let after = std::fs::read(&png).unwrap();
+            assert_eq!(&after[png_xmp(&after).unwrap()], chunk.as_slice());
+        }
+        assert_eq!(taken_at(&png), local_timestamp(wall));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

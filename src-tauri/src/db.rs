@@ -2,6 +2,12 @@ use rusqlite::{Connection, Result};
 
 pub fn init_db(db_path: &str) -> Result<Connection> {
     let conn = Connection::open(db_path)?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    conn.pragma_update(None, "foreign_keys", "ON")?;
+    // WAL mode for performance
+    conn.pragma_update(None, "journal_mode", "WAL")?;
+    // WAL keeps transactions atomic; NORMAL avoids syncing each metadata batch.
+    conn.pragma_update(None, "synchronous", "NORMAL")?;
 
     // Create photos table with media_type and thumb_path columns
     conn.execute(
@@ -24,14 +30,6 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
         )",
         [],
     )?;
-
-    // Migrate: add media_type if missing (for existing DBs)
-    let _ = conn.execute(
-        "ALTER TABLE photos ADD COLUMN media_type TEXT DEFAULT 'photo'",
-        [],
-    );
-    let _ = conn.execute("ALTER TABLE photos ADD COLUMN thumb_path TEXT", []);
-    let _ = conn.execute("ALTER TABLE photos ADD COLUMN duration INTEGER", []);
 
     // Create people table
     conn.execute(
@@ -59,7 +57,10 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
     )?;
 
     // Catalog projections retain portable IDs; integer IDs remain the UI's local handles.
-    for (table, column, definition) in [
+    let columns = [
+        ("photos", "media_type", "TEXT DEFAULT 'photo'"),
+        ("photos", "thumb_path", "TEXT"),
+        ("photos", "duration", "INTEGER"),
         ("photos", "thumbhash", "TEXT"),
         ("photos", "media_format", "TEXT"),
         ("photos", "media_subtype", "TEXT NOT NULL DEFAULT 'still'"),
@@ -101,6 +102,11 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
         // Catalog-only (quality.rs): Laplacian-variance sharpness and mean brightness of the thumbnail.
         ("photos", "sharpness", "REAL"),
         ("photos", "brightness", "REAL"),
+        // Catalog-only (ml/pass.rs): words read in the photo, DINOv2 look-alike vector (i8 × 384),
+        // and per-face eye openness JSON for burst ranking (quality.rs).
+        ("photos", "ocr_text", "TEXT"),
+        ("photos", "dupvec", "BLOB"),
+        ("photos", "eyes", "TEXT"),
         ("people", "portable_id", "TEXT"),
         ("people", "user_named", "INTEGER NOT NULL DEFAULT 0"),
         ("faces", "retired", "INTEGER NOT NULL DEFAULT 0"),
@@ -115,7 +121,13 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
             "assignment_source",
             "TEXT NOT NULL DEFAULT 'legacy'",
         ),
-    ] {
+    ];
+    // user_version marks a DB already migrated; an added column bumps it, other changes below bump the +1.
+    let schema = columns.len() as i64 + 2;
+    if conn.pragma_query_value(None, "user_version", |r| r.get::<_, i64>(0))? == schema {
+        return Ok(conn);
+    }
+    for (table, column, definition) in columns {
         let exists: bool = conn
             .prepare(&format!("PRAGMA table_info({table})"))?
             .query_map([], |r| r.get::<_, String>(1))?
@@ -139,14 +151,9 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
         CREATE INDEX IF NOT EXISTS photos_stack ON photos(stack_id);
         CREATE INDEX IF NOT EXISTS photos_timeline ON photos(available, excluded, COALESCE(taken_at,mtime) DESC, id DESC);
         CREATE INDEX IF NOT EXISTS faces_photo ON faces(photo_id);
-        CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);")?;
-    conn.busy_timeout(std::time::Duration::from_secs(5))?;
-    conn.pragma_update(None, "foreign_keys", "ON")?;
-    // WAL mode for performance
-    conn.pragma_update(None, "journal_mode", "WAL")?;
-    // WAL keeps transactions atomic; NORMAL avoids syncing each metadata batch.
-    conn.pragma_update(None, "synchronous", "NORMAL")?;
-
+        CREATE INDEX IF NOT EXISTS faces_person ON faces(person_id);
+        UPDATE faces SET assignment_source='unassigned' WHERE assignment_source='needs_review';")?;
+    conn.pragma_update(None, "user_version", schema)?;
     Ok(conn)
 }
 
@@ -162,6 +169,5 @@ pub struct MediaRecord {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub media_type: String,
-    pub thumb_path: Option<String>,
     pub duration: Option<i64>,
 }

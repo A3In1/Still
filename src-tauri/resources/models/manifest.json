@@ -1,0 +1,7 @@
+{
+  "version": "buffalo-l-35270d6cd67b6898-oriented-rgb-max2048-v1",
+  "sha256": {
+    "det_10g.onnx": "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91",
+    "w600k_r50.onnx": "4c06341c33c2ca1f86781dab0e829f88ad5b64be9fba56e56bc9ebdefc619e43"
+  }
+}

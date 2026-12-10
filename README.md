@@ -51,15 +51,15 @@ Still never moves or deletes your originals unless you explicitly delete a photo
 
 ## Build from source
 
-Requirements: Node.js, Rust, Python 3.11–3.13 (3.11 recommended), and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+Requirements: Node.js, Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). No Python is needed.
 
 ```sh
 npm install
-python scripts/build_face_worker.py   # installs requirements-face.txt, downloads face models, bundles the face worker
+npm run fetch:models   # face, text (OCR) and look-alike models into src-tauri/resources/models, checked by SHA-256
 npm run tauri dev
 ```
 
-The script installs any missing packages into the active Python environment. It also downloads the InsightFace models once (existing ones in `~/.insightface/models/buffalo_l` are reused, or pass `--models /path`). The generated runtime and models are excluded from git on purpose.
+The models run inside the app through ONNX Runtime (the `ort` crate; its prebuilt library is fetched by Cargo on the first build), on macOS, Windows and Linux. `fetch:models` reuses `~/.insightface/models/buffalo_l` when present, otherwise downloads buffalo_l once (~280 MB); PP-OCRv5 mobile (~21 MB) and DINOv2-small int8 (~24 MB) come from Hugging Face. Model weights are excluded from git.
 
 To build a local app bundle, run `npm run build:desktop`. Because update signing is turned on, it needs the updater key:
 `TAURI_SIGNING_PRIVATE_KEY=~/.tauri/still.key TAURI_SIGNING_PRIVATE_KEY_PASSWORD=… npm run build:desktop`
