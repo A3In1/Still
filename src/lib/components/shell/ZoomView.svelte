@@ -43,7 +43,7 @@
     return out;
   }
 
-  const fetchMonth = (m: Month, limit: number) => () => loadSamples(m.year, m.month, m.ts, limit, () => photos);
+  const fetchMonth = (m: Month, limit: number, _v: number) => () => loadSamples(m.year, m.month, m.ts, limit, () => photos);
 
   function samplesFor(m: Month, _v: number): Photo[] {
     return getSamples(monthKey(m.year, m.month)) ?? [];
@@ -72,7 +72,7 @@
         <div class="months">
           {#each y.months as m (m.month)}
             {@const s = samplesFor(m, $samplesVersion)}
-            <button class="card" use:inView={fetchMonth(m, 4)} on:click={() => onOpen({ ts: m.ts, year: m.year, month: m.month })}>
+            <button class="card" use:inView={fetchMonth(m, 4, $samplesVersion)} on:click={() => onOpen({ ts: m.ts, year: m.year, month: m.month })}>
               <div class="mosaic n{Math.min(s.length, 3)}">
                 {#each s.slice(0, 3) as p (p.id)}
                   <div class="cell" style="background-image: url('{thumb(p, $thumbVersion)}')"></div>
@@ -99,7 +99,7 @@
               {@const m = hl[i]}
               {#if m}
                 {@const s = samplesFor(m, $samplesVersion)}
-                <div class="cell" use:inView={fetchMonth(m, 4)} style={s[0] ? `background-image: url('${thumb(s[0], $thumbVersion)}')` : ''}></div>
+                <div class="cell" use:inView={fetchMonth(m, 4, $samplesVersion)} style={s[0] ? `background-image: url('${thumb(s[0], $thumbVersion)}')` : ''}></div>
               {:else}
                 <div class="cell empty"></div>
               {/if}

@@ -200,7 +200,8 @@ pub fn pair(conn: &rusqlite::Connection) -> Result<(), String> {
                 .filter(|m| {
                     !used.contains(&m.0)
                         && (strong
-                            || ((still.3.is_none() || m.3.is_none())
+                            // Same id: only copies of whole pairs (as many stills as movies), never an ambiguous id.
+                            || ((still.3.is_none() || m.3.is_none() || (still.3 == m.3 && photos_by_content.get(still.3.as_deref().unwrap_or_default()).copied() == movs_by_content.get(still.3.as_deref().unwrap_or_default()).map(Vec::len)))
                                 && m.5.is_some_and(|d| d > 0 && d <= 4000)
                                 && (still.4 - m.4).abs() <= 3))
                 })
@@ -325,6 +326,10 @@ mod tests {
         add("IMG_3.mov", "video", Some("B"), 300, Some(2000));
         add("IMG_4.jpg", "photo", None, 400, None);
         add("IMG_4.mov", "video", None, 400, Some(60_000));
+        for stem in ["IMG_5", "IMG_5 copy"] {
+            add(&format!("{stem}.HEIC"), "photo", Some("C"), 500, None);
+            add(&format!("{stem}.MOV"), "video", Some("C"), 500, Some(3000));
+        }
         super::pair(&c).unwrap();
         let partner = |path: &str| -> Option<String> {
             c.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id WHERE p.path=?1", [path], |r| r.get(0)).unwrap()
@@ -333,5 +338,6 @@ mod tests {
         assert_eq!(partner("IMG_2.jpg").as_deref(), Some("img_2.mov"), "same stem, close time");
         assert_eq!(partner("IMG_3.jpg"), None, "ambiguous content id");
         assert_eq!(partner("IMG_4.jpg"), None, "too long for a Live Photo");
+        assert_eq!(partner("IMG_5 copy.HEIC").as_deref(), Some("IMG_5 copy.MOV"), "copied Live Photo, shared content id");
     }
 }

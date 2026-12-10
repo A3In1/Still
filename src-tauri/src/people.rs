@@ -13,7 +13,6 @@ pub struct FaceRecord {
     pub person_id: Option<i64>,
     pub bbox: String,
     pub confidence: f64,
-    pub thumbnail_b64: Option<String>,
     pub source_revision: String,
     pub frame_ms: Option<i64>,
     pub frame_source: Option<String>,
@@ -36,7 +35,7 @@ fn get_faces_by_person_blocking(person_id: i64, state: &AppState) -> Result<Vec<
     if let Some(conn) = state.db_conn.lock().unwrap().as_ref() {
         let mut stmt = conn
             .prepare(
-                "SELECT f.id, f.photo_id, ph.path, f.person_id, f.bbox, f.confidence, f.thumbnail, COALESCE(ph.fs_mtime_ns,'')||':'||COALESCE(ph.size,0),f.frame_ms,f.frame_source
+                "SELECT f.id, f.photo_id, ph.path, f.person_id, f.bbox, f.confidence, COALESCE(ph.fs_mtime_ns,'')||':'||COALESCE(ph.size,0),f.frame_ms,f.frame_source
              FROM faces f
              JOIN photos ph ON f.photo_id = ph.id
              WHERE f.retired=0 AND f.person_id = ?1 AND ph.available=1 AND ph.excluded=0
@@ -53,10 +52,9 @@ fn get_faces_by_person_blocking(person_id: i64, state: &AppState) -> Result<Vec<
                     person_id: row.get(3)?,
                     bbox: row.get(4)?,
                     confidence: row.get(5)?,
-                    thumbnail_b64: row.get(6)?,
-                    source_revision: row.get(7)?,
-                    frame_ms: row.get(8)?,
-                    frame_source: row.get(9)?,
+                    source_revision: row.get(6)?,
+                    frame_ms: row.get(7)?,
+                    frame_source: row.get(8)?,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -472,6 +470,8 @@ fn centroids(c: &Connection, version: &str) -> Result<HashMap<i64, Centroid>, St
             entry.good_count += 1;
         }
     }
+    // One-face people have no leave-one-out centroid and are too noisy to compete or suggest merges.
+    res.retain(|_, c| c.count >= 2);
     Ok(res)
 }
 
@@ -671,13 +671,18 @@ pub async fn batch_review_faces(
 /// Hides a person from People (or shows them again). Kept in settings by portable id, so it
 /// survives regrouping, and automatic grouping never merges a hidden person into anyone.
 #[tauri::command]
-pub fn set_person_hidden(id: i64, hidden: bool, state: tauri::State<'_, AppState>) -> Result<(), String> {
-    let uuid: String = {
-        let guard = state.db_conn.lock().unwrap();
-        let conn = guard.as_ref().ok_or("DB not initialized")?;
-        conn.query_row("SELECT portable_id FROM people WHERE id=?1", [id], |r| r.get(0)).map_err(text)?
-    };
-    state.indexer.set_person_hidden(&uuid, hidden)
+pub async fn set_person_hidden(id: i64, hidden: bool, app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let state = app.state::<AppState>();
+        let uuid: String = {
+            let guard = state.db_conn.lock().unwrap();
+            let conn = guard.as_ref().ok_or("DB not initialized")?;
+            conn.query_row("SELECT portable_id FROM people WHERE id=?1", [id], |r| r.get(0)).map_err(text)?
+        };
+        state.indexer.set_person_hidden(&uuid, hidden)
+    })
+    .await
+    .map_err(text)?
 }
 
 #[tauri::command]
@@ -746,7 +751,7 @@ pub async fn get_merge_suggestions(
             .map_err(text)?;
         let mut people: Vec<(i64, usize, Vec<f32>)> = centroids(conn, &version)?
             .into_iter()
-            .filter(|(id, c)| c.count >= 2 && names.contains_key(id))
+            .filter(|(id, _)| names.contains_key(id))
             .filter_map(|(id, c)| normalized(c.sum().0).ok().map(|m| (id, c.count, m)))
             .collect();
         // Bound the pairwise pass on very large libraries to the most-photographed people.

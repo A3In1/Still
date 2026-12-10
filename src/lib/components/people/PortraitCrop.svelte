@@ -98,7 +98,7 @@
       <img {src} {alt} {style} class:loaded decoding="async" on:load={onLoad} on:error={() => { failed = true; }} />
     {/if}
   {:else if face}
-    <LazyPreview path={face.photo_path} bbox={face.bbox} revision={face.revision} frameMs={face.frame_ms} frameSource={face.frame_source} saved={face.thumbnail_b64} {alt} />
+    <LazyPreview path={face.photo_path} bbox={face.bbox} revision={face.revision} frameMs={face.frame_ms} frameSource={face.frame_source} {alt} />
   {:else}
     <svg class="silhouette" viewBox="0 0 24 24" width="40" height="40" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true">
       <circle cx="12" cy="8" r="4" /><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1" />

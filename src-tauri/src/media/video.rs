@@ -1,4 +1,5 @@
 use super::{cache, commands};
+use rusqlite::OptionalExtension;
 use std::path::Path;
 use tauri::Manager;
 type Result<T> = std::result::Result<T, String>;
@@ -169,37 +170,16 @@ pub async fn export_live(
     tauri::async_runtime::spawn_blocking(move || {
         let state = app.state::<crate::AppState>();
         let path = Path::new(&path);
+        let (_, _, effect) = commands::library_photo(&state, path)?;
+        let motion = || match effect.as_str() {
+            "loop" | "bounce" => derivative(&state, path, &effect, false).map(std::path::PathBuf::from),
+            _ => commands::motion_path(&state, path),
+        };
         let source = match kind.as_str() {
             "still" => commands::still_file(&state, path, 8192)?,
-            "video" => {
-                let local = crate::indexing::open_folder(path.parent().ok_or("Invalid path")?)?;
-                let effect: String = local
-                    .query_row(
-                        "SELECT live_effect FROM photos WHERE path=?1",
-                        [path.file_name().unwrap().to_string_lossy()],
-                        |r| r.get(0),
-                    )
-                    .map_err(err)?;
-                if effect == "loop" || effect == "bounce" {
-                    derivative(&state, path, &effect, false)?.into()
-                } else {
-                    commands::motion_path(&state, path)?
-                }
-            }
+            "video" => motion()?,
             "gif" => {
-                let local = crate::indexing::open_folder(path.parent().ok_or("Invalid path")?)?;
-                let effect: String = local
-                    .query_row(
-                        "SELECT live_effect FROM photos WHERE path=?1",
-                        [path.file_name().unwrap().to_string_lossy()],
-                        |r| r.get(0),
-                    )
-                    .map_err(err)?;
-                let motion = if effect == "loop" || effect == "bounce" {
-                    std::path::PathBuf::from(derivative(&state, path, &effect, false)?)
-                } else {
-                    commands::motion_path(&state, path)?
-                };
+                let motion = motion()?;
                 let duration = super::metadata::probe(&motion, true)
                     .anim_duration_ms
                     .ok_or("Duration unavailable")?
@@ -213,8 +193,9 @@ pub async fn export_live(
                 let temp = cache::temporary(&output);
                 let framefile = cache::temporary(&temp);
                 let result = (|| {
-                    let mut encoder = image::codecs::gif::GifEncoder::new(
+                    let mut encoder = image::codecs::gif::GifEncoder::new_with_speed(
                         std::fs::File::create(&temp).map_err(err)?,
+                        10,
                     );
                     encoder
                         .set_repeat(image::codecs::gif::Repeat::Infinite)
@@ -241,18 +222,21 @@ pub async fn export_live(
             }
             _ => return Err("Unknown export format".into()),
         };
-        // Never overwrite an original or an existing export silently.
-        let mut destination = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(destination)
-            .map_err(err)?;
-        std::io::copy(
-            &mut std::fs::File::open(source).map_err(err)?,
-            &mut destination,
-        )
-        .map_err(err)?;
-        Ok(())
+        // The save dialog already confirmed replacing other files; library files are never overwritten.
+        // NOCASE: macOS volumes are usually case-insensitive, so "img_1.heic" would replace IMG_1.HEIC.
+        let in_library = {
+            let guard = state.db_conn.lock().unwrap();
+            let c = guard.as_ref().ok_or("Database not initialized")?;
+            c.query_row("SELECT 1 FROM photos WHERE path=?1 COLLATE NOCASE", [&destination], |_| Ok(()))
+                .optional()
+                .map_err(err)?
+                .is_some()
+        };
+        if in_library {
+            return Err("Choose a location outside the library".into());
+        }
+        // Whole file in memory: exports are a short motion clip, a ≤10 s 480px GIF or one still.
+        crate::edit::replace_atomically(Path::new(&destination), &std::fs::read(source).map_err(err)?, None)
     })
     .await
     .map_err(err)?

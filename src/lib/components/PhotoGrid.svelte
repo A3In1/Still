@@ -12,7 +12,7 @@
   import CompareView from './CompareView.svelte';
   import { setFlag, moveToTrash, restoreFromTrash, deletePermanently, editPhotos, canEdit, showToast } from '../actions';
   import DateScrubber from './shell/DateScrubber.svelte';
-  import { buildTimeline, itemsBetween, type TimelineLayout } from './shell/justify';
+  import { buildTimeline, itemsBetween, deriveDays, type TimelineLayout } from './shell/justify';
   import { gridSize, setGridSize, setGridAnimator, ROW_HEIGHTS } from '../gridSize';
   import { thumbVersion, cachedThumb, requestThumb, retainOnly, thumbKey, placeholder, forgetThumb } from './shell/thumbs';
 
@@ -244,19 +244,6 @@
     return m;
   }
 
-  /** Fallback summary built from loaded photos (already in display order). */
-  function deriveDays(list: Photo[]): TimelineDay[] {
-    const out: TimelineDay[] = [];
-    for (const p of list) {
-      const key = dateKey(p.mtime);
-      const last = out[out.length - 1];
-      if (last && last.date_key === key) { last.count++; continue; }
-      const [y, m, d] = key.split('-').map(Number);
-      out.push({ date_key: key, year: y, month: m, day: d, count: 1, place: null, first_ts: p.mtime });
-    }
-    return out;
-  }
-
   function updateVisible(l: TimelineLayout, top: number, height: number, headerH: number, m: Morph | null) {
     if (m) return; // a pinch morph owns the mounted tiles until it ends
     const items = l.items;
@@ -345,9 +332,9 @@
 
   const WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
   const thisYear = new Date().getFullYear();
-  /** "Sat, 3 Oct", plus the year when it isn't this year. Undated days keep their "Unknown" title. */
+  /** "Sat, 3 Oct", plus the year when it isn't this year. Undated days keep their "Unknown date" title. */
   function dayTitle(key: string, fallback: string) {
-    if (fallback.startsWith('Unknown')) return fallback;
+    if (fallback) return fallback;
     const [y, m, d] = key.split('-').map(Number);
     return `${WEEKDAYS[new Date(y, m - 1, d).getDay()]}, ${d} ${MONTHS_SHORT[m - 1]}${y !== thisYear ? ` ${y}` : ''}`;
   }
@@ -358,6 +345,8 @@
 
   // ---- Lightbox ---------------------------------------------------------------------------------
   let selectedIndex: number | null = null;
+  /** The open photo; the index is re-resolved from it whenever the list changes (reload, removal). */
+  let openId: number | null = null;
   let lightboxSrc = '';
 
   // Prefetch must request the viewer's exact edge, otherwise it lands in a different cache entry.
@@ -382,6 +371,7 @@
     selectedIndex = index;
     lightboxSrc = '';
     const photo = photos[index];
+    openId = photo?.id ?? null;
     if (!photo) return;
     // Served by the app's media protocol so the type comes from the extension (e.g. .MOV → QuickTime).
     if (photo.media_type === 'video') { lightboxSrc = convertFileSrc(`video/${photo.id}`, 'gmedia'); prefetchNeighbors(index); return; }
@@ -390,20 +380,27 @@
     if (photo.media_subtype === 'animated') { lightboxSrc = convertFileSrc(photo.path); prefetchNeighbors(index); return; }
     try {
       const file = await invoke<string>('get_display_image', { path: photo.path, edge: displayEdge() });
-      if (selectedIndex === index && photos[index]?.id === photo.id) lightboxSrc = convertFileSrc(file);
+      if (openId === photo.id) lightboxSrc = convertFileSrc(file);
     } catch {
-      if (selectedIndex === index) lightboxSrc = convertFileSrc(photo.path);
+      if (openId === photo.id) lightboxSrc = convertFileSrc(photo.path);
     }
     prefetchNeighbors(index);
   }
 
+  $: resolveOpen(photos);
+  function resolveOpen(list: Photo[]) {
+    if (openId === null) return;
+    const i = list.findIndex((p) => p.id === openId);
+    if (i >= 0) selectedIndex = i;
+    else if (list.length) void openLightbox(Math.min(selectedIndex ?? 0, list.length - 1));
+    else handleClose();
+  }
+
   function handleDelete(photo: Photo) {
-    const idx = photos.findIndex((p) => p.id === photo.id);
-    if (idx === -1) return;
+    // A stack frame opened from the strip is not in this grid.
+    if (!photos.some((p) => p.id === photo.id)) { handleClose(); return; }
     photos = photos.filter((p) => p.id !== photo.id);
     forgetThumb(photo);
-    if (selectedIndex !== null && selectedIndex >= photos.length) selectedIndex = photos.length > 0 ? photos.length - 1 : null;
-    if (selectedIndex !== null) openLightbox(selectedIndex);
   }
 
   function handleUpdated(updated: Photo) {
@@ -417,7 +414,7 @@
     if (selectedIndex >= photos.length - 2 && hasMore && loadMore) { await loadMore(); await tick(); }
     if (selectedIndex < photos.length - 1) openLightbox(selectedIndex + 1);
   }
-  function handleClose() { selectedIndex = null; lightboxSrc = ''; onViewerClose(); }
+  function handleClose() { selectedIndex = null; openId = null; lightboxSrc = ''; onViewerClose(); }
   /** Opens the viewer on this photo; false when it is not in this grid. */
   export function openPhoto(id: number): boolean {
     const i = photos.findIndex((p) => p.id === id);
@@ -442,6 +439,7 @@
 
   // ---- Selection ----------------------------------------------------------------------------------
   let selected = new Set<number>();
+  /** Id of the last clicked photo, for shift-click ranges. */
   let anchor: number | null = null;
   let busy = false;
   $: chosen = selected.size ? photos.filter((p) => selected.has(p.id)) : [];
@@ -459,12 +457,13 @@
 
   function select(index: number, e: MouseEvent) {
     const id = photos[index].id;
-    if (e.shiftKey && anchor !== null && photos[anchor]) {
-      const [a, b] = anchor < index ? [anchor, index] : [index, anchor];
+    const from = photos.findIndex((p) => p.id === anchor);
+    if (e.shiftKey && from >= 0) {
+      const [a, b] = from < index ? [from, index] : [index, from];
       for (let i = a; i <= b; i++) selected.add(photos[i].id);
     } else if (selected.has(id)) selected.delete(id);
     else selected.add(id);
-    anchor = index;
+    anchor = id;
     selected = selected;
   }
 
@@ -473,11 +472,19 @@
     else openLightbox(index);
   }
 
-  const dayPhotos = (key: string) => photos.filter((p) => dateKey(p.mtime) === key);
-  const daySelected = (key: string, sel: Set<number>) => sel.size > 0 && dayPhotos(key).every((p) => sel.has(p.id));
+  let dayIds = new Map<string, number[]>();
+  $: {
+    dayIds = new Map();
+    for (const p of photos) {
+      const k = dateKey(p.mtime);
+      const ids = dayIds.get(k);
+      if (ids) ids.push(p.id); else dayIds.set(k, [p.id]);
+    }
+  }
+  const daySelected = (key: string, sel: Set<number>) => sel.size > 0 && (dayIds.get(key) ?? []).every((id) => sel.has(id));
   function selectDay(key: string) {
     const all = daySelected(key, selected);
-    for (const p of dayPhotos(key)) { if (all) selected.delete(p.id); else selected.add(p.id); }
+    for (const id of dayIds.get(key) ?? []) { if (all) selected.delete(id); else selected.add(id); }
     selected = selected;
   }
 
@@ -516,7 +523,7 @@
   const daysLeft = (p: Photo) => Math.max(0, 30 - Math.floor((Date.now() / 1000 - (p.trashed_at ?? 0)) / 86400));
 
   function onKeydown(e: KeyboardEvent) {
-    if (selectedIndex !== null || show || exportList || (e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
+    if (selectedIndex !== null || show || exportList || comparing || (e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]')) return;
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selected = new Set(photos.map((p) => p.id)); }
     else if (e.key === 'Escape' && selected.size) clearSelection();
     else if ((e.key === 'Delete' || e.key === 'Backspace') && selected.size && view !== 'trash') { e.preventDefault(); void act(moveToTrash); }
@@ -569,7 +576,7 @@
               aria-label={selected.size ? 'Select photo' : 'Open photo'}
               on:click={(e) => tileClick(e, item.index)}
             >
-              {#if item.photo.thumbhash && !shown.has(key)}<img src={placeholder(item.photo.thumbhash)} class="tile-img" alt="" draggable="false" />{/if}
+              {#if item.photo.thumbhash && !(src && shown.has(key))}<img src={placeholder(item.photo.thumbhash)} class="tile-img" alt="" draggable="false" />{/if}
               {#if src}
                 <img
                   {src}
@@ -577,7 +584,7 @@
                   class:in={shown.has(key)}
                   alt=""
                   draggable="false"
-                  on:load={(e) => { e.currentTarget.classList.add('in'); shown.add(key); }}
+                  on:load={(e) => { e.currentTarget.classList.add('in'); if (shown.size > 5000) shown.clear(); shown.add(key); }}
                 />
                 <!-- Hover playback reads the folder index by the file's own directory, which .data/trash is not. -->
                 {#if !morph && view !== 'trash' && ['animated', 'live', 'motion_embedded'].includes(item.photo.media_subtype || '')}<MediaTile photo={item.photo} />{/if}

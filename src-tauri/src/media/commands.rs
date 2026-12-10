@@ -1,5 +1,6 @@
 use super::{cache, decode};
 use crate::{indexing, AppState};
+use rusqlite::OptionalExtension;
 use std::path::{Path, PathBuf};
 use tauri::{Emitter, Manager, State};
 type Result<T> = std::result::Result<T, String>;
@@ -7,12 +8,20 @@ fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
+/// A catalog photo's folder, key frame and Live effect. Paths the catalog doesn't know are refused,
+/// so a frontend path never opens (or creates) a folder database.
+pub fn library_photo(state: &AppState, path: &Path) -> Result<(PathBuf, Option<i64>, String)> {
+    let guard = state.db_conn.lock().unwrap();
+    guard.as_ref().ok_or("Database not initialized")?
+        .query_row("SELECT folder_path,key_time_ms,live_effect FROM photos WHERE path=?1", [path.to_string_lossy()], |r| Ok((PathBuf::from(r.get::<_, String>(0)?), r.get(1)?, r.get(2)?)))
+        .optional().map_err(err)?.ok_or_else(|| "Not in library".into())
+}
 pub fn motion_path(state: &AppState, path: &Path) -> Result<PathBuf> {
-    let dir = path.parent().ok_or("Invalid path")?;
-    let c = indexing::open_folder(dir)?;
-    let (partner,offset,length):(Option<String>,Option<i64>,Option<i64>)=c.query_row("SELECT q.path,p.motion_offset,p.motion_length FROM photos p LEFT JOIN photos q ON q.id=p.paired_id AND q.available=1 AND q.excluded=0 WHERE p.path=?1 AND p.available=1 AND p.excluded=0",[path.file_name().unwrap().to_string_lossy()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).map_err(err)?;
+    // Partners share the still's `excluded` (pairing unpairs otherwise), so trashed Live Photos keep their motion.
+    let row:Option<(Option<String>,Option<i64>,Option<i64>)>={let guard=state.db_conn.lock().unwrap();guard.as_ref().ok_or("Database not initialized")?.query_row("SELECT q.path,p.motion_offset,p.motion_length FROM photos p LEFT JOIN photos q ON q.id=p.paired_id AND q.available=1 AND q.excluded=p.excluded WHERE p.path=?1 AND p.available=1",[path.to_string_lossy()],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional().map_err(err)?};
+    let (partner, offset, length) = row.ok_or("Not in library")?;
     if let Some(partner) = partner {
-        return Ok(dir.join(partner));
+        return Ok(PathBuf::from(partner));
     }
     if let (Some(offset), Some(length)) = (offset, length) {
         let offset = u64::try_from(offset).map_err(err)?;
@@ -49,14 +58,7 @@ pub fn motion_path(state: &AppState, path: &Path) -> Result<PathBuf> {
 }
 pub fn still_file(state: &AppState, path: &Path, edge: u32) -> Result<PathBuf> {
     let _span = super::perf::Span::new("display");
-    let local = indexing::open_folder(path.parent().ok_or("Invalid path")?)?;
-    let (key, effect): (Option<i64>, String) = local
-        .query_row(
-            "SELECT key_time_ms,live_effect FROM photos WHERE path=?1",
-            [path.file_name().unwrap().to_string_lossy()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )
-        .unwrap_or((None, "live".into()));
+    let (_, key, effect) = library_photo(state, path)?;
     if effect == "long_exposure" {
         return super::video::exposure_file(state, path, edge);
     }
@@ -83,6 +85,11 @@ pub fn still_file(state: &AppState, path: &Path, edge: u32) -> Result<PathBuf> {
     let result = (|| {
         if let Some(time) = key {
             return super::video::frame(motion.as_ref().unwrap(), &temp, time, edge);
+        }
+        // ImageIO writes the JPEG directly; the image crate path is the fallback.
+        #[cfg(target_os = "macos")]
+        if decode::native_file(path, &temp, edge, None).is_ok() {
+            return Ok(());
         }
         decode::open_oriented(path, Some(edge))
             .map_err(err)?
@@ -152,11 +159,11 @@ async fn edit(
 ) -> Result<()> {
     tauri::async_runtime::spawn_blocking(move||{
         let state=app.state::<AppState>();let _gate=state.indexer.gate.lock().unwrap();
-        let p=Path::new(&path);let dir=p.parent().ok_or("Invalid path")?;
+        let p=Path::new(&path);let (dir,_,_)=library_photo(&state,p)?;
         let motion=motion_path(&state,p)?;
         if let Some(Some(ms))=key {let duration=super::metadata::probe(&motion,true).anim_duration_ms.ok_or("Motion duration unavailable")?;if ms<0 || ms>=duration{return Err("Choose a frame inside the clip".into());}}
-        let local=indexing::open_folder(dir)?;
-        let name=p.file_name().unwrap().to_string_lossy();
+        let local=indexing::open_folder(&dir)?;
+        let name=p.strip_prefix(&dir).map_err(err)?.to_string_lossy();
         if let Some(effect)=effect {local.execute("UPDATE photos SET live_effect=?1 WHERE path=?2",rusqlite::params![effect,name]).map_err(err)?;}
         if let Some(key)=key {
             let tx=local.unchecked_transaction().map_err(err)?;
@@ -165,7 +172,7 @@ async fn edit(
             tx.execute("UPDATE face_state SET status='running',pixel_digest=NULL WHERE photo_id=(SELECT id FROM photos WHERE path=?1)",[&name]).map_err(err)?;
             tx.commit().map_err(err)?;
         }
-        if let Some(c)=state.db_conn.lock().unwrap().as_mut(){state.indexer.project(c,dir)?;}
+        if let Some(c)=state.db_conn.lock().unwrap().as_mut(){state.indexer.project(c,&dir)?;}
         let _=app.emit("index_updated",serde_json::json!({"errors":[]}));
         crate::face_worker::schedule(&app);
         Ok(())

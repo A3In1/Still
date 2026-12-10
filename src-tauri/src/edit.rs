@@ -184,16 +184,32 @@ enum Encode {
     Png,
 }
 
+/// The original's ICC profile (empty if none), for outputs decoded by the image crate.
+/// `open_oriented` hands back ImageIO's sRGB pixels when resizing or for these formats, so those
+/// keep no profile. shortcut: XMP and HDR gain maps are not carried over; add them if edits must keep HDR.
+fn icc_of(path: &Path, edge: Option<u32>) -> Vec<u8> {
+    use image::ImageDecoder;
+    if edge.is_some() || matches!(decode::sniff(path), decode::Kind::Heif | decode::Kind::Avif | decode::Kind::Raw | decode::Kind::Jxl) {
+        return Vec::new();
+    }
+    (|| image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?.icc_profile().ok()?)().unwrap_or_default()
+}
+
 /// Fails rather than silently dropping the original's metadata.
-fn encode(img: &DynamicImage, how: Encode, meta: Metadata) -> Result<Vec<u8>> {
+fn encode(img: &DynamicImage, how: Encode, meta: Metadata, icc: Vec<u8>) -> Result<Vec<u8>> {
+    use image::ImageEncoder;
     let mut out = Vec::new();
     let kind = match how {
         Encode::Jpeg(q) => {
-            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q).encode_image(&img.to_rgb8()).map_err(err)?;
+            let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, q);
+            encoder.set_icc_profile(icc).map_err(err)?;
+            encoder.encode_image(&img.to_rgb8()).map_err(err)?;
             FileExtension::JPEG
         }
         Encode::Png => {
-            img.write_to(&mut Cursor::new(&mut out), image::ImageFormat::Png).map_err(err)?;
+            let mut encoder = image::codecs::png::PngEncoder::new(&mut out);
+            encoder.set_icc_profile(icc).map_err(err)?;
+            img.write_with_encoder(encoder).map_err(err)?;
             FileExtension::PNG { as_zTXt_chunk: true }
         }
     };
@@ -206,7 +222,7 @@ fn encode(img: &DynamicImage, how: Encode, meta: Metadata) -> Result<Vec<u8>> {
 /// Writes `bytes` next to `target` under a name the scanner ignores, fsyncs, then renames over it.
 /// shortcut: mtime is the original's plus 1 ms, so photos dated by mtime keep their place while the
 /// changed stat still invalidates caches and triggers re-indexing; revisit if edits get a history.
-fn replace_atomically(target: &Path, bytes: &[u8], mtime_from: Option<&Path>) -> Result<()> {
+pub(crate) fn replace_atomically(target: &Path, bytes: &[u8], mtime_from: Option<&Path>) -> Result<()> {
     let name = target.file_name().ok_or("Invalid path")?.to_string_lossy();
     let temp = target.with_file_name(format!(".{name}.still-part"));
     let result = (|| -> Result<()> {
@@ -291,7 +307,7 @@ fn export_one(item: &Item, dest: &Path, o: &ExportOptions) -> Result<Vec<String>
         let bytes = std::fs::read(&item.path).map_err(err)?;
         let img = decode::open_oriented(&item.path, o.edge).map_err(err)?;
         let meta = carried_metadata(&bytes, item.taken_at, img.dimensions(), o.strip_location);
-        let out = encode(&img, Encode::Jpeg(90), meta)?;
+        let out = encode(&img, Encode::Jpeg(90), meta, icc_of(&item.path, o.edge))?;
         if o.strip_location {
             check_no_gps(&out)?;
         }
@@ -386,7 +402,8 @@ fn edit_one(item: &Item, edit: &Edit, copy: bool) -> Result<(PathBuf, bool)> {
         decode::Kind::Png if !copy => Some(Encode::Png),
         _ => None,
     };
-    let out = encode(&img, in_place.unwrap_or(Encode::Jpeg(92)), carried_metadata(&bytes, item.taken_at, img.dimensions(), false))?;
+    let meta = carried_metadata(&bytes, item.taken_at, img.dimensions(), false);
+    let out = encode(&img, in_place.unwrap_or(Encode::Jpeg(92)), meta, icc_of(&item.path, None))?;
     let target = if in_place.is_some() {
         item.path.clone()
     } else {
@@ -501,7 +518,8 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("a.jpg");
         let img = DynamicImage::new_rgb8(40, 30);
-        std::fs::write(&path, encode(&img, Encode::Jpeg(90), carried_metadata(&[], 1_700_000_000, (40, 30), false)).unwrap()).unwrap();
+        let icc = b"stand-in ICC profile".to_vec();
+        std::fs::write(&path, encode(&img, Encode::Jpeg(90), carried_metadata(&[], 1_700_000_000, (40, 30), false), icc.clone()).unwrap()).unwrap();
         let item = Item { path: path.clone(), taken_at: 0, partner: None, video: false, has_motion: false };
         let rotate = Edit { turns: 1, ..Default::default() };
         assert_eq!(edit_one(&item, &rotate, false).unwrap(), (path.clone(), false));
@@ -515,6 +533,7 @@ mod tests {
         assert_eq!(first, dir.join("a-edited.jpg"));
         assert_eq!(second, dir.join("a-edited (1).jpg"));
         assert_eq!(image::open(&first).unwrap().dimensions(), (40, 30));
+        assert_eq!(icc_of(&first, None), icc, "re-encoded copy keeps the colour profile");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

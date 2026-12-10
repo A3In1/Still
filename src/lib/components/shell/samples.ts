@@ -38,12 +38,12 @@ export function clearSamples() {
   samplesVersion.update((n) => n + 1);
 }
 
-/** Svelte action: call `fn` once when the node scrolls near the viewport. */
+/** Svelte action: call `fn` once when the node scrolls near the viewport; a new `fn` (e.g. after clearSamples) re-arms it. */
 export function inView(node: HTMLElement, fn: () => void) {
   let current = fn;
   const io = new IntersectionObserver((entries) => {
     if (entries.some((e) => e.isIntersecting)) { current(); io.disconnect(); }
   }, { rootMargin: '400px' });
   io.observe(node);
-  return { update(next: () => void) { current = next; }, destroy() { io.disconnect(); } };
+  return { update(next: () => void) { current = next; io.disconnect(); io.observe(node); }, destroy() { io.disconnect(); } };
 }

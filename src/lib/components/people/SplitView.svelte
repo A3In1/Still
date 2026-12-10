@@ -57,7 +57,7 @@
           <div class="faces">
             {#each col.list as face (face.id)}
               <button class="face" title={i === 0 ? 'Move to the new person' : `Move back to ${person.user_named ? person.name : 'the first group'}`} on:click={() => flip(face.id)}>
-                <LazyPreview path={face.photo_path} bbox={face.bbox} revision={face.source_revision} frameMs={face.frame_ms} frameSource={face.frame_source} saved={face.thumbnail_b64} alt="Face" />
+                <LazyPreview path={face.photo_path} bbox={face.bbox} revision={face.source_revision} frameMs={face.frame_ms} frameSource={face.frame_source} alt="Face" />
               </button>
             {/each}
             {#if !loading && !col.list.length}<p class="empty">{i === 0 ? 'Keep at least one face here.' : 'Click faces on the left to move them here.'}</p>{/if}

@@ -7,7 +7,6 @@
   export let frameMs: number | null | undefined = undefined;
   export let frameSource: string | null | undefined = undefined;
   export let alt = '';
-  export let saved: string | null | undefined = undefined;
   let element: HTMLDivElement;
   let visible = false;
   let alive = true;
@@ -17,13 +16,12 @@
   let generation = 0;
   let lastKey = '';
 
-  $: refresh(path, revision, bbox, saved, visible, frameMs, frameSource);
-  async function refresh(photoPath: string, version: string, bounds: string | undefined, stored: string | null | undefined, show: boolean, time?: number | null, source?: string | null) {
+  $: refresh(path, revision, bbox, visible, frameMs, frameSource);
+  async function refresh(photoPath: string, version: string, bounds: string | undefined, show: boolean, time?: number | null, source?: string | null) {
     const current = ++generation;
-    const key = JSON.stringify([photoPath, version, bounds, stored, time, source]);
+    const key = JSON.stringify([photoPath, version, bounds, time, source]);
     if (key !== lastKey) { lastKey = key; src = ''; loaded = false; failed = false; }
     if (!show) return;
-    if (stored) { src = stored; failed = false; return; }
     try {
       const result = await preview(photoPath, version, bounds, () => alive && visible && generation === current, time, source);
       if (alive && current === generation && result) {

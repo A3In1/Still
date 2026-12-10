@@ -1,6 +1,6 @@
 // Justified-row timeline layout: year headings, day headers and photo rows that keep each photo's aspect ratio.
 import type { LayoutItem, Photo, TimelineDay } from '../../types';
-import { dateKey, formatDayHeader, formatShortDay } from '../../utils';
+import { dateKey } from '../../utils';
 import { aspectOf } from './thumbs';
 
 export const GAP = 4; // keep in sync with --photo-gap
@@ -77,7 +77,7 @@ export function buildTimeline(
     if (!dayY.has(g.key)) dayY.set(g.key, y);
     items.push({
       type: 'day-header', id: `d-${g.key}-${gi}`,
-      title: compact ? formatShortDay(photos[g.start].mtime) : formatDayHeader(photos[g.start].mtime),
+      title: photos[g.start].mtime ? '' : 'Unknown date', // dated headers are formatted by PhotoGrid.dayTitle
       place: day ? day.place : commonPlace(groupPhotos),
       count: day ? day.count : groupPhotos.length,
       dateKey: g.key, y, height: DAY_HEADER_H, x, width: w, compact
@@ -177,6 +177,19 @@ export function buildTimeline(
   }
   flush();
   return { items, height: y, dayY, yearY };
+}
+
+/** Day summary built from loaded photos (in display order), for when the backend summary is unavailable. */
+export function deriveDays(list: Photo[]): TimelineDay[] {
+  const out: TimelineDay[] = [];
+  for (const p of list) {
+    const key = dateKey(p.mtime);
+    const last = out[out.length - 1];
+    if (last && last.date_key === key) { last.count++; continue; }
+    const [y, m, d] = key.split('-').map(Number);
+    out.push({ date_key: key, year: y, month: m, day: d, count: 1, place: null, first_ts: p.mtime });
+  }
+  return out;
 }
 
 /** Items whose vertical span meets [top, bottom]; items are sorted by y (binary search for the first). */

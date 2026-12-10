@@ -19,6 +19,7 @@
   import Onboarding from '$lib/components/shell/Onboarding.svelte';
   import { initTheme, toggleTheme } from '$lib/components/shell/theme';
   import { clearSamples } from '$lib/components/shell/samples';
+  import { deriveDays } from '$lib/components/shell/justify';
   import {
     scanPath, scanFolder, importPhotos, rememberPath, libraryStats, timelineSummary, scanCompleted, startStatusListeners
   } from '$lib/components/shell/library';
@@ -51,7 +52,7 @@
   /** Reloads from the top, keeping as many photos as are loaded now so the scroll position survives. */
   async function reloadTimeline() {
     const gen = ++generation;
-    const limit = Math.min(Math.max(PAGE_SIZE, allPhotos.length), 20000);
+    const limit = Math.max(PAGE_SIZE, allPhotos.length);
     try {
       const result = await fetchTimeline(null, limit);
       if (gen !== generation) return;
@@ -219,18 +220,7 @@
 
   /** Summary for Months / Years, falling back to the loaded photos. */
   function zoomDays(summary: TimelineDay[] | null, photos: Photo[], oldest: boolean): TimelineDay[] {
-    let days = summary;
-    if (!days) {
-      days = [];
-      for (const p of photos) {
-        const d = new Date(p.mtime * 1000);
-        const key = `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
-        const last = days[days.length - 1];
-        if (last && last.date_key === key) last.count++;
-        else days.push({ date_key: key, year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), count: 1, place: null, first_ts: p.mtime });
-      }
-      return oldest ? days.reverse() : days;
-    }
+    const days = summary ?? deriveDays(photos);
     return oldest ? [...days].reverse() : days;
   }
   $: zoomList = photosTab === 'all' ? [] : zoomDays($timelineSummary, allPhotos, sortOldest);

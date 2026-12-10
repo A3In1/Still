@@ -31,9 +31,13 @@
       if (current === null && roots.length === 1) current = roots[0].path;
     } catch (e) { error = String(e); }
   }
+  let childGen = 0;
   async function loadChildren(path: string | null) {
-    try { children = path === null ? roots : await invoke<FolderCard[]>('get_folders', { parent: path }); }
-    catch (e) { error = String(e); }
+    const gen = ++childGen;
+    try {
+      const list = path === null ? roots : await invoke<FolderCard[]>('get_folders', { parent: path });
+      if (gen === childGen) children = list;
+    } catch (e) { if (gen === childGen) error = String(e); }
   }
   $: { roots; void loadChildren(current); }
 
@@ -44,7 +48,7 @@
     void loadRoots();
     listen('index_updated', () => {
       clearTimeout(timer);
-      timer = setTimeout(() => { if (!disposed) void loadRoots().then(() => loadChildren(current)); }, 400);
+      timer = setTimeout(() => { if (!disposed) void loadRoots(); }, 400); // new roots re-run loadChildren
     }).then((un) => { if (disposed) un(); else unlisten = un; }).catch(() => {});
     return () => { disposed = true; clearTimeout(timer); unlisten?.(); };
   });
