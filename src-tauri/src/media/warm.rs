@@ -2,9 +2,12 @@
 use crate::{scanner, AppState};
 use rayon::prelude::*;
 use std::{
-    collections::HashSet,
+    collections::BTreeSet,
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex,
+    },
 };
 use tauri::{Emitter, Manager};
 
@@ -22,6 +25,8 @@ static POOL: std::sync::LazyLock<rayon::ThreadPool> = std::sync::LazyLock::new(|
 });
 static RUNNING: AtomicBool = AtomicBool::new(false);
 static REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Files that could not be decoded, keyed by (id, fs_mtime_ns): retried only once the file changes.
+static FAILED: Mutex<BTreeSet<(i64, Option<String>)>> = Mutex::new(BTreeSet::new());
 
 pub fn schedule(app: &tauri::AppHandle) {
     REQUESTED.store(true, Ordering::Release);
@@ -47,13 +52,14 @@ pub fn schedule(app: &tauri::AppHandle) {
     });
 }
 
-type Row = (i64, String, Option<String>);
+type Row = (i64, String, Option<String>, i64);
 
 fn run(app: &tauri::AppHandle) -> Result<bool, String> {
     let state = app.state::<AppState>();
     let dir = state.indexer.cache_dir.join(scanner::THUMB_DIR);
-    let mut failed = HashSet::new();
     let mut worked = false;
+    // Keyset cursor (time, id) of the last row seen, so skipped failures are not walked again.
+    let mut cursor = (i64::MAX, i64::MAX);
     loop {
         let rows: Vec<Row> = {
             let guard = state.db_conn.lock().unwrap();
@@ -62,24 +68,27 @@ fn run(app: &tauri::AppHandle) -> Result<bool, String> {
             };
             // Rows using display derivatives (key frame / long exposure) keep their NULL hash.
             // dhash rides on the same thumbnail, so libraries indexed before duplicates get it here too.
-            let mut stmt = conn.prepare("SELECT id,path,fs_mtime_ns FROM photos WHERE (thumbhash IS NULL OR dhash IS NULL OR sharpness IS NULL) AND available=1 AND excluded=0
+            let mut stmt = conn.prepare("SELECT id,path,fs_mtime_ns,COALESCE(taken_at,mtime) FROM photos WHERE (thumbhash IS NULL OR dhash IS NULL OR sharpness IS NULL) AND available=1 AND excluded=0
                 AND COALESCE(pair_role,'')<>'motion' AND COALESCE(stack_role,'cover')='cover' AND media_type IN ('photo','video') AND key_time_ms IS NULL AND live_effect<>'long_exposure'
-                ORDER BY COALESCE(taken_at,mtime) DESC,id DESC LIMIT ?1").map_err(|e| e.to_string())?;
+                AND COALESCE(taken_at,mtime)<=?1 AND (COALESCE(taken_at,mtime)<?1 OR id<?2)
+                ORDER BY COALESCE(taken_at,mtime) DESC,id DESC LIMIT ?3").map_err(|e| e.to_string())?;
             let rows = stmt
-                .query_map([(BATCH + failed.len()) as i64], |r| {
-                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                .query_map(rusqlite::params![cursor.0, cursor.1, BATCH as i64], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
                 })
                 .map_err(|e| e.to_string())?
                 .collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(|e| e.to_string())?;
-            rows.into_iter()
-                .filter(|r| !failed.contains(&r.0))
-                .take(BATCH)
-                .collect()
+            rows
         };
-        if rows.is_empty() {
+        let Some(last) = rows.last() else {
             return Ok(worked);
-        }
+        };
+        cursor = (last.3, last.0);
+        let rows: Vec<Row> = {
+            let failed = FAILED.lock().unwrap();
+            rows.into_iter().filter(|r| !failed.contains(&(r.0, r.2.clone()))).collect()
+        };
         type Measured = (String, Option<(i64, f64, f64)>);
         let hashes: Vec<(&Row, Option<Measured>)> = POOL.install(|| {
             rows.par_iter()
@@ -103,10 +112,14 @@ fn run(app: &tauri::AppHandle) -> Result<bool, String> {
             return Ok(worked);
         };
         let tx = conn.unchecked_transaction().map_err(|e| e.to_string())?;
+        let mut failed = FAILED.lock().unwrap();
         for (row, hash) in hashes {
             match hash {
                 // The revision guard drops hashes computed for a file that changed meanwhile.
                 Some((hash, derived)) => {
+                    if derived.is_none() {
+                        failed.insert((row.0, row.2.clone()));
+                    }
                     let (dhash, sharpness, brightness) = match derived {
                         Some((d, s, b)) => (Some(d), Some(s), Some(b)),
                         None => (None, None, None),
@@ -119,7 +132,7 @@ fn run(app: &tauri::AppHandle) -> Result<bool, String> {
                     worked = true;
                 }
                 None => {
-                    failed.insert(row.0);
+                    failed.insert((row.0, row.2.clone()));
                 }
             }
         }

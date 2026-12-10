@@ -4,6 +4,5 @@
 # Generated Tauri capability schemas (keep capabilities/ and icons/)
 /gen/schemas/
 
-# Generated PyInstaller runtime, native libraries, and model weights.
-# Rebuild with scripts/build_face_worker.py using requirements-face.txt.
-/resources/face-runtime/
+# Model weights (fetch with scripts/fetch_models.sh); manifest.json and ocr_dict.txt are tracked.
+/resources/models/*.onnx

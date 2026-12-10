@@ -10,7 +10,8 @@ use std::{
 
 // 4: re-parse once so existing files get photos.projection (360° detection).
 // 5: EXIF dates are read at all (the kamadak display format was never parsed) and as local time, not UTC.
-pub const PARSER_VERSION: i64 = 5;
+// 6: OffsetTimeOriginal is applied to EXIF dates.
+pub const PARSER_VERSION: i64 = 6;
 /// Bump when project() copies new columns; every folder is then projected in full once.
 // 5: stack_id/stack_role (stacks.rs).
 const PROJECTION: i64 = 5;
@@ -216,10 +217,14 @@ pub fn prepare_search(c: &Connection) -> Result<()> {
             |r| r.get(0),
         )
         .map_err(err)?;
-    if exists {
+    // ocr_text joined the index later; an older table is rebuilt once.
+    let current: bool = c
+        .query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE name='photo_search' AND sql LIKE '%ocr_text%')", [], |r| r.get(0))
+        .map_err(err)?;
+    if exists && current {
         return Ok(());
     }
-    c.execute_batch("CREATE VIRTUAL TABLE main.photo_search USING fts5(path_tokens, folder, city, country, people_names, date_words, tokenize='unicode61 remove_diacritics 2')")
+    c.execute_batch("DROP TABLE IF EXISTS main.photo_search; CREATE VIRTUAL TABLE main.photo_search USING fts5(path_tokens, folder, city, country, people_names, date_words, ocr_text, tokenize='unicode61 remove_diacritics 2')")
         .map_err(err)?;
     reindex_search(c, "true", &[])
 }
@@ -237,11 +242,12 @@ pub fn reindex_search(c: &Connection, filter: &str, p: &[&dyn rusqlite::ToSql]) 
         p,
     )
     .map_err(err)?;
-    c.execute(&format!("INSERT INTO main.photo_search(rowid,path_tokens,folder,city,country,people_names,date_words)
+    c.execute(&format!("INSERT INTO main.photo_search(rowid,path_tokens,folder,city,country,people_names,date_words,ocr_text)
         SELECT id,path,substr(folder_path,length(rtrim(folder_path,replace(folder_path,'/','')))+1),city,country,
         (SELECT group_concat(name,' ') FROM (SELECT DISTINCT pe.name FROM main.faces f JOIN main.people pe ON pe.id=f.person_id
             WHERE f.photo_id=photos.id AND f.retired=0 AND pe.user_named=1)),
-        (CASE CAST(strftime('%m',{ts}) AS INTEGER){months} ELSE '' END)||' '||COALESCE(strftime('%Y',{ts}),'')
+        (CASE CAST(strftime('%m',{ts}) AS INTEGER){months} ELSE '' END)||' '||COALESCE(strftime('%Y',{ts}),''),
+        ocr_text
         FROM main.photos WHERE {filter}"), p).map_err(err)?;
     Ok(())
 }
@@ -428,11 +434,13 @@ impl Indexer {
                 city=excluded.city,country=excluded.country,lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,
                 media_type=excluded.media_type,duration=excluded.duration,portable_id=excluded.portable_id,
                 folder_path=excluded.folder_path,available=excluded.available,excluded=excluded.excluded,fs_mtime_ns=excluded.fs_mtime_ns,
-                thumb_path=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.thumb_path ELSE NULL END,
                 thumbhash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.thumbhash ELSE NULL END,
                 dhash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.dhash ELSE NULL END,
                 sharpness=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.sharpness ELSE NULL END,
                 brightness=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.brightness ELSE NULL END,
+                ocr_text=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.ocr_text ELSE NULL END,
+                dupvec=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.dupvec ELSE NULL END,
+                eyes=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.eyes ELSE NULL END,
                 content_hash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.content_hash ELSE NULL END", changed("lp")), [folder]).map_err(err)?;
             tx.execute(&format!("UPDATE photos SET (media_format,media_subtype,pair_role,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,projection,favorite,archived,trashed_at,stack_id,stack_role)=
                 (lp.media_format,lp.media_subtype,lp.pair_role,lp.content_id,lp.still_time_ms,lp.motion_offset,lp.motion_length,lp.frame_count,lp.anim_duration_ms,lp.live_effect,lp.key_time_ms,lp.color_profile,lp.hdr,lp.projection,lp.favorite,lp.archived,lp.trashed_at,lp.stack_id,lp.stack_role)
@@ -593,9 +601,6 @@ impl Indexer {
         let mut batch_started = Instant::now();
         let mut last_projection = Instant::now();
         let mut projected_files = report.indexed;
-        if let Some(c) = &local {
-            self.apply_pending(c, dir)?;
-        }
         let result = (|| -> Result<()> {
             for (_, entry) in entries {
                 let first_projection = report.folders_refreshed == 0;
@@ -673,9 +678,7 @@ impl Indexer {
                     continue;
                 }
                 if local.is_none() {
-                    let c = open_folder(dir)?;
-                    self.apply_pending(&c, dir)?;
-                    local = Some(c);
+                    local = Some(open_folder(dir)?);
                 }
                 let c = local.as_mut().unwrap();
                 if c.is_autocommit() {
@@ -700,11 +703,14 @@ impl Indexer {
                 let mut existing: Option<(i64,String,i64,i64,bool)> = c.query_row(
                 "SELECT p.id,COALESCE(s.mtime_ns,''),COALESCE(s.size,-1),COALESCE(s.parser_version,0),p.excluded FROM photos p LEFT JOIN file_state s ON s.photo_id=p.id WHERE p.path=?1",
                 [&name], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(err)?;
-                // Same-device rename: only reuse a single matching inode/stat when old name is absent.
+                // Same-device rename: only reuse a single matching inode/stat when old name is absent,
+                // or differs only in case (a case-insensitive volume still finds the old name).
                 if existing.is_none() && !before.2.is_empty() {
                     let candidates: Vec<(i64,String)> = c.prepare("SELECT p.id,p.path FROM photos p JOIN file_state s ON s.photo_id=p.id WHERE s.file_key=?1 AND s.mtime_ns=?2 AND s.size=?3").map_err(err)?
                     .query_map(params![before.2,before.0,before.1],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
-                    if candidates.len() == 1 && !dir.join(&candidates[0].1).exists() {
+                    if candidates.len() == 1
+                        && (candidates[0].1.to_lowercase() == name.to_lowercase() || !dir.join(&candidates[0].1).exists())
+                    {
                         c.execute(
                             "UPDATE photos SET path=?1 WHERE id=?2",
                             params![name, candidates[0].0],
@@ -746,7 +752,6 @@ impl Indexer {
                 }
                 let format = format!("{kind:?}");
                 record.path = name.clone();
-                record.thumb_path = None;
                 c.execute("INSERT INTO photos(path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,available,fs_mtime_ns)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,lower(hex(randomblob(16))),1,?13)
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,taken_at=excluded.taken_at,city=excluded.city,country=excluded.country,
@@ -866,10 +871,7 @@ impl Indexer {
         let folders:Vec<String>=catalog.prepare("SELECT DISTINCT ph.folder_path FROM photos ph JOIN faces f ON f.photo_id=ph.id WHERE f.person_id=?1 AND ph.folder_path IS NOT NULL").map_err(err)?
             .query_map([id],|r|r.get(0)).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
         for folder in folders {
-            let dir = Path::new(&folder);
-            let c = open_folder(dir)?;
-            self.apply_pending(&c, dir)?;
-            self.project(catalog, dir)?;
+            self.project(catalog, Path::new(&folder))?;
         }
         catalog
             .execute(
@@ -884,41 +886,34 @@ impl Indexer {
             &[&id],
         )
     }
-    /// Records every review first, then replays and projects each touched folder once.
+    /// Records every review in one settings transaction, then replays and projects each touched folder once.
     pub fn review_faces(&self, catalog: &mut Connection, reviews: &[(i64, i64, bool)]) -> Result<()> {
         let mut folders = std::collections::BTreeSet::new();
+        let mut named_people = std::collections::HashSet::new();
+        let mut settings = self.settings()?;
+        let tx = settings.transaction().map_err(err)?;
         for &(face, person, rejected) in reviews {
-            folders.insert(self.record_review(catalog, face, person, rejected)?);
+            let (uuid,folder):(String,String)=catalog.query_row("SELECT f.portable_id,p.folder_path FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.id=?1",[face],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
+            let (person_uuid, name, named): (String, String, bool) = catalog
+                .query_row(
+                    "SELECT portable_id,name,user_named FROM people WHERE id=?1",
+                    [person],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .map_err(err)?;
+            if named && named_people.insert(person) {
+                tx.execute("INSERT INTO pending_names VALUES(?1,?2) ON CONFLICT(person_uuid) DO UPDATE SET name=excluded.name",params![person_uuid,name]).map_err(err)?;
+            }
+            tx.execute("INSERT INTO pending_faces VALUES(?1,?2,?3,?4,?5) ON CONFLICT(face_uuid) DO UPDATE SET folder=excluded.folder,person_uuid=excluded.person_uuid,name=excluded.name,rejected=excluded.rejected",params![uuid,folder,person_uuid,name,rejected]).map_err(err)?;
+            folders.insert(folder);
         }
+        tx.commit().map_err(err)?;
+        // project() replays the log and locks settings itself.
+        drop(settings);
         for folder in folders {
-            let dir = Path::new(&folder);
-            let c = open_folder(dir)?;
-            self.apply_pending(&c, dir)?;
-            drop(c);
-            self.project(catalog, dir)?;
+            self.project(catalog, Path::new(&folder))?;
         }
         Ok(())
-    }
-    fn record_review(
-        &self,
-        catalog: &Connection,
-        face: i64,
-        person: i64,
-        rejected: bool,
-    ) -> Result<String> {
-        let (uuid,folder):(String,String)=catalog.query_row("SELECT f.portable_id,p.folder_path FROM faces f JOIN photos p ON p.id=f.photo_id WHERE f.id=?1",[face],|r|Ok((r.get(0)?,r.get(1)?))).map_err(err)?;
-        let (person_uuid, name, named): (String, String, bool) = catalog
-            .query_row(
-                "SELECT portable_id,name,user_named FROM people WHERE id=?1",
-                [person],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .map_err(err)?;
-        if named {
-            self.settings()?.execute("INSERT INTO pending_names VALUES(?1,?2) ON CONFLICT(person_uuid) DO UPDATE SET name=excluded.name",params![person_uuid,name]).map_err(err)?;
-        }
-        self.settings()?.execute("INSERT INTO pending_faces VALUES(?1,?2,?3,?4,?5) ON CONFLICT(face_uuid) DO UPDATE SET folder=excluded.folder,person_uuid=excluded.person_uuid,name=excluded.name,rejected=excluded.rejected",params![uuid,folder,person_uuid,name,rejected]).map_err(err)?;
-        Ok(folder)
     }
 }
 
@@ -965,6 +960,20 @@ mod tests {
 
         std::fs::remove_file(root.join("b.jpg")).unwrap();
         indexer.scan(&root, &catalog, |_| {});
+        assert_eq!(available(catalog.lock().unwrap().as_ref().unwrap()), 1);
+
+        // A case-only rename keeps the row (favorites, faces), on case-sensitive and -insensitive volumes alike.
+        let portable_id = |name: &str| -> Option<String> {
+            catalog.lock().unwrap().as_ref().unwrap()
+                .query_row("SELECT portable_id FROM photos WHERE path=?1 AND available=1", [root.join(name).to_str().unwrap()], |r| r.get(0))
+                .optional()
+                .unwrap()
+        };
+        let before = portable_id("a.jpg");
+        assert!(before.is_some());
+        std::fs::rename(root.join("a.jpg"), root.join("A.JPG")).unwrap();
+        indexer.scan(&root, &catalog, |_| {});
+        assert_eq!(portable_id("A.JPG"), before);
         assert_eq!(available(catalog.lock().unwrap().as_ref().unwrap()), 1);
         let _ = std::fs::remove_dir_all(&base);
     }

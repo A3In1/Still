@@ -133,6 +133,23 @@ fn exif_of(bytes: &[u8]) -> Option<exif::Exif> {
     exif::Reader::new().read_from_container(&mut Cursor::new(bytes)).ok()
 }
 
+/// The file's EXIF, to rewrite and write back. Refuses formats little_exif 0.6.23 damages: it cuts
+/// 8 bytes off the chunk before a WebP's EXIF, and does not move RAW sub-IFDs or maker notes. Fails
+/// rather than starting empty when the existing EXIF can't be decoded, as writing would erase it.
+pub(crate) fn writable_metadata(path: &Path, bytes: &[u8]) -> Result<(Metadata, FileExtension)> {
+    let kind = file_type(bytes)
+        .filter(|k| *k != FileExtension::WEBP && decode::sniff(path) != decode::Kind::Raw)
+        .ok_or("Metadata can't be edited in this format")?;
+    let m = match Metadata::new_from_vec(&bytes.to_vec(), kind) {
+        Ok(m) => m,
+        Err(e) => match exif::Reader::new().read_from_container(&mut Cursor::new(bytes)) {
+            Err(exif::Error::NotFound(_)) => Metadata::new(),
+            _ => return Err(format!("Cannot read existing metadata: {e}")),
+        },
+    };
+    Ok((m, kind))
+}
+
 fn remove_gps(m: &mut Metadata) {
     let tags: Vec<u16> = m
         .get_ifd(ExifTagGroup::GPS, 0)
@@ -163,6 +180,7 @@ fn carried_metadata(original: &[u8], taken_at: i64, size: (u32, u32), strip_gps:
     if !has_date {
         if let Some(date) = chrono::DateTime::from_timestamp(taken_at, 0).map(|d| d.with_timezone(&chrono::Local)) {
             m.set_tag(ExifTag::DateTimeOriginal(date.format("%Y:%m:%d %H:%M:%S").to_string()));
+            m.set_tag(ExifTag::OffsetTimeOriginal(date.format("%:z").to_string()));
         }
     }
     // Orientation, thumbnail offset/length; pixels are now upright and the old thumbnail is stale.
@@ -225,8 +243,20 @@ fn encode(img: &DynamicImage, how: Encode, meta: Metadata, icc: Vec<u8>) -> Resu
 pub(crate) fn replace_atomically(target: &Path, bytes: &[u8], mtime_from: Option<&Path>) -> Result<()> {
     let name = target.file_name().ok_or("Invalid path")?.to_string_lossy();
     let temp = target.with_file_name(format!(".{name}.still-part"));
+    // The copy below would inherit the lock (UF_IMMUTABLE/SF_IMMUTABLE) and could not be written or removed.
+    #[cfg(target_os = "macos")]
+    if std::fs::metadata(target).is_ok_and(|m| std::os::macos::fs::MetadataExt::st_flags(&m) & 0x2_0002 != 0) {
+        return Err("File is locked in Finder".into());
+    }
     let result = (|| -> Result<()> {
-        let mut file = std::fs::File::create(&temp).map_err(err)?;
+        // Start from a copy (APFS clone or fcopyfile) so the original's permissions and extended
+        // attributes (Finder tags, comments, com.apple.*) survive; truncating keeps both.
+        if let Err(e) = std::fs::copy(target, &temp) {
+            if e.kind() != std::io::ErrorKind::NotFound {
+                return Err(err(e));
+            }
+        }
+        let mut file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&temp).map_err(err)?;
         file.write_all(bytes).map_err(err)?;
         if let Some(modified) = mtime_from.and_then(|p| std::fs::metadata(p).ok()).and_then(|m| m.modified().ok()) {
             file.set_modified(modified + std::time::Duration::from_millis(1)).map_err(err)?;
@@ -326,8 +356,10 @@ fn export_one(item: &Item, dest: &Path, o: &ExportOptions) -> Result<Vec<String>
     for (file, target) in files.iter().zip(&targets) {
         let mut bytes = std::fs::read(file).map_err(err)?;
         if o.strip_location {
-            let kind = file_type(&bytes).filter(|_| !item.video).ok_or("Location can't be removed from this format")?;
-            let mut m = Metadata::new_from_vec(&bytes, kind).map_err(err)?;
+            if item.video {
+                return Err("Location can't be removed from this format".into());
+            }
+            let (mut m, kind) = writable_metadata(file, &bytes)?;
             remove_gps(&mut m);
             m.write_to_vec(&mut bytes, kind).map_err(err)?;
             check_no_gps(&bytes)?;
@@ -383,8 +415,7 @@ fn edit_one(item: &Item, edit: &Edit, copy: bool) -> Result<(PathBuf, bool)> {
             .and_then(|e| e.get_field(Tag::Orientation, In::PRIMARY).and_then(|f| f.value.get_uint(0)))
             .unwrap_or(1);
         let next = rotate_orientation(current, edit.turns);
-        let ft = file_type(&bytes).ok_or("Unknown file type")?;
-        let mut m = Metadata::new_from_vec(&bytes, ft).unwrap_or_else(|_| Metadata::new());
+        let (mut m, ft) = writable_metadata(&item.path, &bytes)?;
         m.remove_tag_by_hex_group(0x0112, ExifTagGroup::GENERIC);
         m.set_tag(little_exif::exif_tag::ExifTag::Orientation(vec![next as u16]));
         let mut out = bytes.clone();
@@ -534,6 +565,33 @@ mod tests {
         assert_eq!(second, dir.join("a-edited (1).jpg"));
         assert_eq!(image::open(&first).unwrap().dimensions(), (40, 30));
         assert_eq!(icc_of(&first, None), icc, "re-encoded copy keeps the colour profile");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn replace_keeps_mode_and_xattrs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("still-replace-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jpg");
+        std::fs::write(&path, b"old bytes").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let xattr = |args: &[&str]| std::process::Command::new("/usr/bin/xattr").args(args).arg(&path).output().unwrap();
+        assert!(xattr(&["-w", "com.apple.metadata:kMDItemFinderComment", "kept"]).status.success());
+        replace_atomically(&path, b"new", Some(&path)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        assert_eq!(xattr(&["-p", "com.apple.metadata:kMDItemFinderComment"]).stdout, b"kept\n");
+        // A Finder-locked original is refused before any temp file exists.
+        let chflags = |flag: &str| assert!(std::process::Command::new("/usr/bin/chflags").arg(flag).arg(&path).status().unwrap().success());
+        chflags("uchg");
+        assert_eq!(replace_atomically(&path, b"x", None), Err("File is locked in Finder".into()));
+        chflags("nouchg");
+        assert!(!dir.join(".a.jpg.still-part").exists());
+        // A target that does not exist yet (exports) is simply created.
+        replace_atomically(&dir.join("b.jpg"), b"b", None).unwrap();
+        assert_eq!(std::fs::read(dir.join("b.jpg")).unwrap(), b"b");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

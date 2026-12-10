@@ -80,25 +80,67 @@ fn ensure(app: &AppHandle, ids: &[i64]) -> Result<()> {
     Ok(())
 }
 
-/// Sharpest first; a frame that is far too dark or bright loses to any normal one.
-fn rank(conn: &rusqlite::Connection, group: &mut [PhotoRecord]) -> Result<()> {
-    let mut score = std::collections::HashMap::new();
-    for p in group.iter() {
-        let (s, b): (Option<f64>, Option<f64>) = conn
-            .query_row("SELECT sharpness,brightness FROM photos WHERE id=?1", [p.id], |r| Ok((r.get(0)?, r.get(1)?)))
+/// Eye openness per face (ml::face::eyes, as JSON) for burst frames that lack it. Frames are
+/// decoded at this edge; faces in bursts are usually large.
+const EYES_EDGE: u32 = 1600;
+fn ensure_eyes(app: &AppHandle, ids: &[i64]) -> Result<()> {
+    let state = app.state::<AppState>();
+    let missing: Vec<(i64, String, Option<String>)> = {
+        let guard = state.db_conn.lock().unwrap();
+        let conn = guard.as_ref().ok_or("Database not initialized")?;
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let rows = conn
+            .prepare(&format!("SELECT id,path,fs_mtime_ns FROM photos WHERE id IN ({list}) AND eyes IS NULL AND media_type='photo'"))
+            .map_err(err)?
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(err)?
+            .collect::<rusqlite::Result<_>>()
             .map_err(err)?;
-        let exposed = b.map(|b| (DARK..=BRIGHT).contains(&b)).unwrap_or(true);
-        score.insert(p.id, (exposed, s.unwrap_or(0.0)));
+        rows
+    };
+    if missing.is_empty() {
+        return Ok(());
     }
+    // Without the face models, ranking falls back to exposure and sharpness.
+    let Ok(mut models) = crate::ml::model_dir(app).and_then(|d| crate::ml::face::Models::load(&d, None)) else {
+        return Ok(());
+    };
+    for (id, path, rev) in missing {
+        let eyes = crate::media::decode::open_oriented(Path::new(&path), Some(EYES_EDGE))
+            .map_err(err)
+            .and_then(|img| crate::ml::face::eyes(&mut models, &img.to_rgb8()))
+            .unwrap_or_default();
+        let json = serde_json::to_string(&eyes).map_err(err)?;
+        let guard = state.db_conn.lock().unwrap();
+        let conn = guard.as_ref().ok_or("Database not initialized")?;
+        conn.execute("UPDATE photos SET eyes=?1 WHERE id=?2 AND fs_mtime_ns IS ?3", params![json, id, rev]).map_err(err)?;
+    }
+    Ok(())
+}
+
+/// Best first: a frame far too dark or bright loses to any normal one; with `eyes`, fewer people
+/// blinking wins next; then the sharpest.
+fn rank(conn: &rusqlite::Connection, group: &mut [PhotoRecord], eyes: bool) -> Result<()> {
+    let mut rows = Vec::with_capacity(group.len());
+    for p in group.iter() {
+        let (s, b, e): (Option<f64>, Option<f64>, Option<String>) = conn
+            .query_row("SELECT sharpness,brightness,eyes FROM photos WHERE id=?1", [p.id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .map_err(err)?;
+        let faces: Vec<[f32; 4]> = e.filter(|_| eyes).and_then(|e| serde_json::from_str(&e).ok()).unwrap_or_default();
+        rows.push((p.id, b.map(|b| (DARK..=BRIGHT).contains(&b)).unwrap_or(true), s.unwrap_or(0.0), faces));
+    }
+    let blinks = crate::ml::face::blinks(&rows.iter().map(|r| r.3.clone()).collect::<Vec<_>>());
+    let score: std::collections::HashMap<i32, (bool, usize, f64)> =
+        rows.iter().zip(blinks).map(|(r, n)| (r.0, (r.1, n, r.2))).collect();
     group.sort_by(|a, b| {
-        let (ea, sa) = score[&a.id];
-        let (eb, sb) = score[&b.id];
-        eb.cmp(&ea).then(sb.total_cmp(&sa))
+        let (ea, na, sa) = score[&a.id];
+        let (eb, nb, sb) = score[&b.id];
+        eb.cmp(&ea).then(na.cmp(&nb)).then(sb.total_cmp(&sa))
     });
     Ok(())
 }
 
-/// Every burst, best frame first. Bursts holding RAW halves are left out, so trashing frames
+/// Every burst, best frame first (well exposed, nobody blinking, sharpest). Bursts holding RAW halves are left out, so trashing frames
 /// can never orphan a RAW file.
 #[tauri::command]
 pub async fn get_bursts(app: AppHandle) -> Result<Vec<Vec<PhotoRecord>>> {
@@ -118,22 +160,30 @@ pub async fn get_bursts(app: AppHandle) -> Result<Vec<Vec<PhotoRecord>>> {
                 .map_err(err)?;
             rows
         };
-        let mut groups = Vec::new();
-        for (folder, stack) in keys {
-            let ids: Vec<i64> = {
-                let guard = state.db_conn.lock().unwrap();
-                let conn = guard.as_ref().ok_or("Database not initialized")?;
-                crate::photos_where(conn, "folder_path=?1 AND stack_id=?2 AND available=1 AND excluded=0", params![folder, stack])?
-                    .iter()
-                    .map(|p| p.id as i64)
-                    .collect()
-            };
-            ensure(&app, &ids)?;
+        let frames = |conn: &rusqlite::Connection, folder: &str, stack: &str| {
+            crate::photos_where(conn, "folder_path=?1 AND stack_id=?2 AND available=1 AND excluded=0", params![folder, stack])
+        };
+        // Measure every frame of every burst first, in one go.
+        let ids: Vec<i64> = {
             let guard = state.db_conn.lock().unwrap();
             let conn = guard.as_ref().ok_or("Database not initialized")?;
-            let mut group = crate::photos_where(conn, "folder_path=?1 AND stack_id=?2 AND available=1 AND excluded=0", params![folder, stack])?;
+            let mut ids = Vec::new();
+            for (folder, stack) in &keys {
+                ids.extend(frames(conn, folder, stack)?.iter().map(|p| p.id as i64));
+            }
+            ids
+        };
+        if !ids.is_empty() {
+            ensure(&app, &ids)?;
+            ensure_eyes(&app, &ids)?;
+        }
+        let guard = state.db_conn.lock().unwrap();
+        let conn = guard.as_ref().ok_or("Database not initialized")?;
+        let mut groups = Vec::new();
+        for (folder, stack) in keys {
+            let mut group = frames(conn, &folder, &stack)?;
             if group.len() > 1 {
-                rank(conn, &mut group)?;
+                rank(conn, &mut group, true)?;
                 groups.push(group);
             }
         }
@@ -156,7 +206,7 @@ pub fn rank_duplicates(app: &AppHandle, groups: &mut [Vec<PhotoRecord>]) -> Resu
     let pixels = |p: &PhotoRecord| p.width.unwrap_or(0) as u64 * p.height.unwrap_or(0) as u64;
     for g in groups.iter_mut() {
         // Bigger copies stay first (a resized copy is never "best"); sharpness breaks ties.
-        rank(conn, g)?;
+        rank(conn, g, false)?;
         g.sort_by(|a, b| pixels(b).cmp(&pixels(a)));
     }
     Ok(())

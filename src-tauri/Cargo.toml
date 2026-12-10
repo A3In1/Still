@@ -44,6 +44,10 @@ urlencoding = "2.1"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 webp = "0.3.1"
 tauri-plugin-updater = "2"
+# ONNX Runtime for the on-device models (ml/); prebuilt binaries are fetched at build time.
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31", "coreml"] }
+hdbscan-rs = "0.6.1"
+ndarray = "0.16"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

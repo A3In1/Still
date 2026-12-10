@@ -142,7 +142,7 @@
       onUpdated(photo);
       isEditingDate = false;
     } catch (e) {
-      console.error('Failed to save date:', e);
+      showToast({ text: `Couldn’t save the date: ${e}` });
     }
   }
 
@@ -157,7 +157,7 @@
       onUpdated(photo);
       isEditingFileName = false;
     } catch (e) {
-      console.error('Failed to rename:', e);
+      showToast({ text: `Couldn’t rename: ${e}` });
     }
   }
 
@@ -207,7 +207,7 @@
       photo = { ...photo, lat: editLat, lng: editLng, city: res?.[0] ?? photo.city, country: res?.[1] ?? photo.country };
       onUpdated(photo);
       isEditingLocation = false;
-    } catch (e) { console.error(e); }
+    } catch (e) { showToast({ text: `Couldn’t save the location: ${e}` }); }
   }
 </script>
 

@@ -11,8 +11,8 @@
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "tauri": "tauri",
-    "build:face-runtime": "python scripts/build_face_worker.py",
-    "build:desktop": "npm run build:face-runtime && tauri build"
+    "fetch:models": "bash scripts/fetch_models.sh",
+    "build:desktop": "npm run fetch:models && tauri build"
   },
   "dependencies": {
     "@photo-sphere-viewer/core": "^5.15.1",

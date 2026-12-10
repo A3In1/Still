@@ -33,7 +33,6 @@ export type Photo = {
   stack_count?: number | null; // on covers: frames in the stack (a RAW+JPEG pair counts once)
   stack_raw?: boolean; // on covers: the stack holds a RAW file
   media_type: string; // 'photo' | 'video'
-  thumb_path: string | null;
   duration: number | null; // seconds, for video
 };
 

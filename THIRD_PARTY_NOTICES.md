@@ -2,30 +2,27 @@
 
 Still's own source code is not yet under an open-source license (all rights reserved). The components below keep their own licenses.
 
-## Bundled face-detection runtime
+## On-device model runtime
 
-The face worker is packaged with PyInstaller (see `scripts/build_face_worker.py`,
-`requirements-face.txt`).
+Models run inside the app through ONNX Runtime (no Python, no subprocess).
 
 | Component | Version | License | Link |
 |---|---|---|---|
-| insightface (code) | 2.0 | MIT | https://github.com/deepinsight/insightface |
-| onnxruntime | 1.30.0 | MIT | https://github.com/microsoft/onnxruntime/blob/main/LICENSE |
-| opencv-python (packaging scripts) | 5.0.0.93 | MIT | https://github.com/opencv/opencv-python/blob/4.x/LICENSE.txt |
-| OpenCV (bundled in opencv-python) | 5.0 | Apache-2.0 | https://github.com/opencv/opencv/blob/4.x/LICENSE |
-| FFmpeg (bundled in opencv-python wheels) | — | LGPL-2.1 | https://github.com/opencv/opencv-python#licensing |
-| numpy | 2.4.6 | BSD-3-Clause | https://github.com/numpy/numpy/blob/main/LICENSE.txt |
-| scikit-learn | 1.9.1 | BSD-3-Clause | https://github.com/scikit-learn/scikit-learn/blob/main/COPYING |
-| Pillow | 12.3.0 | MIT-CMU (HPND) | https://github.com/python-pillow/Pillow/blob/main/LICENSE |
-| pillow-heif | 1.1.1 | BSD-3-Clause | https://github.com/bigcat88/pillow_heif/blob/master/LICENSE.txt |
-| libheif, libde265 (bundled in pillow-heif) | — | LGPL-3.0 | https://github.com/bigcat88/pillow_heif/blob/master/LICENSES_bundled.txt |
-| x265 (bundled in pillow-heif and opencv-python) | — | GPL-2.0 | https://github.com/bigcat88/pillow_heif/blob/master/LICENSES_bundled.txt |
-| PyInstaller bootloader | 6.16.0 | GPL-2.0 with bootloader exception | https://github.com/pyinstaller/pyinstaller/blob/develop/COPYING.txt |
-| Python runtime | 3.11–3.13 | PSF-2.0 | https://docs.python.org/3/license.html |
+| ONNX Runtime (prebuilt, linked by `ort`) | 1.31 | MIT | https://github.com/microsoft/onnxruntime/blob/main/LICENSE |
+| ort (Rust bindings) | 2.0.0-rc.15 | MIT OR Apache-2.0 | https://github.com/pykeio/ort |
+| hdbscan-rs | 0.6.1 | MIT OR Apache-2.0 | https://github.com/JasonLovesDoggo/hdbscan-rs |
+| Face pre/post-processing ported from insightface (code) | 0.7 | MIT | https://github.com/deepinsight/insightface |
+
+## Text and look-alike models
+
+| Model | File | License | Link |
+|---|---|---|---|
+| PP-OCRv5 mobile detection + recognition (PaddleOCR) | `ocr_det.onnx`, `ocr_rec.onnx`, `ocr_dict.txt` | Apache-2.0 | https://huggingface.co/PaddlePaddle/PP-OCRv5_mobile_rec_onnx |
+| DINOv2-small, int8 ONNX export (Meta; Xenova) | `dinov2_small_q.onnx` | Apache-2.0 | https://huggingface.co/Xenova/dinov2-small |
 
 ## InsightFace pretrained models (buffalo_l) — NOT MIT
 
-The bundled models `det_10g.onnx` and `w600k_r50.onnx` come from the InsightFace
+The bundled models `det_10g.onnx`, `w600k_r50.onnx` and `2d106det.onnx` come from the InsightFace
 `buffalo_l` model pack and are **not** covered by Still's MIT license or by the
 InsightFace code's MIT license. Per the
 [InsightFace README](https://github.com/deepinsight/insightface#license) (checked 2026-10-27):

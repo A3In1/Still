@@ -1,18 +1,16 @@
 //! Inference runs outside database locks. Only this Rust service commits detections.
-use crate::{indexing, AppState};
+//! Models run in-process through ONNX Runtime (ml/face.rs); there is no Python worker any more.
+use crate::{indexing, ml::face, AppState};
 use rusqlite::{params, OptionalExtension};
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use std::{
     collections::{HashMap, HashSet},
-    io::{BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
-    process::{Child, ChildStdin, Command, Stdio},
     sync::{
         atomic::{AtomicBool, Ordering},
-        mpsc, Mutex,
+        Mutex,
     },
-    time::Duration,
 };
 use tauri::{Emitter, Manager};
 type Result<T> = std::result::Result<T, String>;
@@ -27,7 +25,7 @@ const DECODER: i64 = 3;
 const STATE_DECODER: i64 = 4;
 const DIM: usize = 512;
 const MAX_UNKNOWN: usize = 100_000;
-/// Largest batch the Python worker's HDBSCAN accepts (`MAX_CLUSTER` in face_pipeline.py).
+/// Faces grouped per HDBSCAN batch (bounds the O(n²) work of one batch).
 const MAX_CLUSTER: usize = 2048;
 // Quality gate: smaller or blurrier faces are stored and may be recognised, but never seed clusters or references.
 pub(crate) const MIN_FACE_PX: f64 = 48.;
@@ -53,18 +51,7 @@ pub struct Service {
     running: AtomicBool,
     cancelled: AtomicBool,
     requested: AtomicBool,
-    child: Mutex<Option<Child>>,
     status: Mutex<Status>,
-}
-impl Drop for Service {
-    fn drop(&mut self) {
-        if let Ok(child) = self.child.get_mut() {
-            if let Some(child) = child.as_mut() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-        }
-    }
 }
 fn publish(app: &tauri::AppHandle, message: impl Into<String>) {
     let state = app.state::<AppState>();
@@ -80,9 +67,6 @@ pub fn get_face_scan_status(state: tauri::State<'_, AppState>) -> Status {
 pub fn cancel_face_scan(state: tauri::State<'_, AppState>) {
     state.face_service.cancelled.store(true, Ordering::Release);
     state.face_service.requested.store(false, Ordering::Release);
-    if let Some(child) = state.face_service.child.lock().unwrap().as_mut() {
-        let _ = child.kill();
-    }
 }
 #[tauri::command]
 pub async fn start_face_scan(app: tauri::AppHandle) -> Result<()> {
@@ -121,7 +105,10 @@ pub fn schedule(app: &tauri::AppHandle) {
         return;
     }
     let app = app.clone();
-    tauri::async_runtime::spawn_blocking(move || {
+    // A plain low-priority thread: ONNX Runtime's own threads inherit its QoS, so the models
+    // stay on the efficiency cores like the old background worker process did.
+    std::thread::spawn(move || {
+        crate::media::cache::low_priority_thread();
         let state = app.state::<AppState>();
         *state.face_service.status.lock().unwrap() = Status {
             running: true,
@@ -131,10 +118,6 @@ pub fn schedule(app: &tauri::AppHandle) {
         loop {
             state.face_service.requested.store(false, Ordering::Release);
             let result = run(&app);
-            if let Some(mut child) = state.face_service.child.lock().unwrap().take() {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
             match result {
                 Ok(()) => {}
                 Err(e) => {
@@ -172,130 +155,29 @@ pub fn schedule(app: &tauri::AppHandle) {
     });
 }
 
-struct Worker {
-    input: ChildStdin,
-    replies: mpsc::Receiver<Result<Value>>,
-}
-impl Worker {
-    fn start(app: &tauri::AppHandle, runtime: &Path, version: &str) -> Result<Self> {
-        let executable = runtime.join("gphotos-face").join(if cfg!(windows) {
-            "gphotos-face.exe"
-        } else {
-            "gphotos-face"
-        });
-        let mut command = Command::new(&executable);
-        if version.ends_with("-coreml") {
-            command.env("GPHOTOS_FACE_COREML", "1").env(
-                "GPHOTOS_FACE_CACHE",
-                app.state::<AppState>().indexer.cache_dir.join("coreml"),
-            );
-        }
-        // Run the model as a background process: macOS keeps it on the efficiency cores with
-        // throttled I/O, which is slower but keeps the laptop cool. Plain `nice` is the fallback.
-        #[cfg(target_os = "macos")]
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            unsafe extern "C" {
-                fn setpriority(which: i32, who: u32, priority: i32) -> i32;
-            }
-            const PRIO_PROCESS: i32 = 0;
-            const PRIO_DARWIN_PROCESS: i32 = 4;
-            const PRIO_DARWIN_BG: i32 = 0x1000;
-            command.pre_exec(|| {
-                setpriority(PRIO_PROCESS, 0, 10);
-                setpriority(PRIO_DARWIN_PROCESS, 0, PRIO_DARWIN_BG);
-                Ok(())
-            });
-        }
-        let mut child = command
-            .arg(runtime.join("models"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|e| {
-                format!("Could not start bundled face worker: {e}. Build the face runtime first.")
-            })?;
-        let input = child.stdin.take().ok_or("Worker input unavailable")?;
-        let output = child.stdout.take().ok_or("Worker output unavailable")?;
-        *app.state::<AppState>().face_service.child.lock().unwrap() = Some(child);
-        let (tx, replies) = mpsc::sync_channel(1);
-        std::thread::spawn(move || {
-            let mut reader = BufReader::new(output);
-            loop {
-                // Bound worker responses, including malformed/crashed-worker output.
-                let mut bytes = Vec::new();
-                let read = (&mut reader).take(4_000_000).read_until(b'\n', &mut bytes);
-                match read {
-                    Ok(0) => break,
-                    Ok(_) if bytes.len() < 4_000_000 => {
-                        if tx
-                            .send(serde_json::from_slice(&bytes).map_err(err))
-                            .is_err()
-                        {
-                            break;
-                        }
-                    }
-                    _ => {
-                        let _ = tx.send(Err("Invalid or oversized face-worker output".into()));
-                        break;
-                    }
-                }
-            }
-        });
-        let w = Self { input, replies };
-        let ready = w.receive()?;
-        if ready.get("model").and_then(Value::as_str) != Some(version) {
-            return Err("Face worker/model version mismatch".into());
-        }
-        if ready["decoder_version"].as_i64().unwrap_or(1) < DECODER {
-            return Err("Rebuild the face runtime to enable rich-media decoding".into());
-        }
-        Ok(w)
-    }
-    fn receive(&self) -> Result<Value> {
-        let v = self
-            .replies
-            .recv_timeout(Duration::from_secs(180))
-            .map_err(|_| "Face worker stopped or exceeded its time limit".to_string())??;
-        if let Some(e) = v.get("error").and_then(Value::as_str) {
-            return Err(e.into());
-        }
-        Ok(v)
-    }
-    fn call(&mut self, request: Value) -> Result<Value> {
-        serde_json::to_writer(&mut self.input, &request).map_err(err)?;
-        self.input.write_all(b"\n").map_err(err)?;
-        self.input.flush().map_err(err)?;
-        self.receive()
-    }
-}
-fn runtime(app: &tauri::AppHandle) -> Result<PathBuf> {
-    #[cfg(debug_assertions)]
-    {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/face-runtime");
-        if path.join("models/manifest.json").exists() {
-            return Ok(path);
-        }
-    }
-    Ok(app.path().resource_dir().map_err(err)?.join("face-runtime"))
-}
-#[derive(Deserialize)]
 struct Detection {
     bbox: [f32; 4],
     score: f32,
     embedding: Vec<f32>,
-    #[serde(default)]
     frame_ms: Option<i64>,
-    #[serde(default)]
     frame_source: Option<String>,
-    // Older bundled workers omit these; Rust derives face_px and a proxy quality from the box.
-    #[serde(default)]
     quality: Option<f32>,
-    #[serde(default)]
     blur: Option<f32>,
-    #[serde(default)]
     face_px: Option<f32>,
+}
+impl From<face::Found> for Detection {
+    fn from(f: face::Found) -> Self {
+        Self {
+            bbox: f.bbox,
+            score: f.score,
+            embedding: f.embedding,
+            frame_ms: f.frame_ms,
+            frame_source: Some(f.frame_source),
+            quality: f.quality,
+            blur: f.blur,
+            face_px: Some(f.face_px),
+        }
+    }
 }
 impl Detection {
     fn measures(&self) -> (f32, Option<f32>, f32) {
@@ -311,7 +193,6 @@ impl Detection {
         )
     }
 }
-#[derive(Deserialize)]
 struct DetectionResult {
     unchanged: bool,
     digest: String,
@@ -380,9 +261,11 @@ fn setting(state: &AppState, key: &str) -> bool {
         .and_then(|v| v[key].as_bool())
         .unwrap_or(false)
 }
-fn model_version(app: &tauri::AppHandle, runtime: &Path) -> Result<String> {
+/// The embedding space: the manifest's version (unchanged from the Python worker, whose vectors
+/// these match), plus "-coreml" for hardware vectors, which never mix with CPU ones.
+fn model_version(app: &tauri::AppHandle, models: &Path) -> Result<String> {
     let state = app.state::<AppState>();
-    let manifest:Value=serde_json::from_slice(&std::fs::read(runtime.join("models/manifest.json")).map_err(|_|"Face runtime is not bundled. Run the face runtime build with the gphotos environment.".to_string())?).map_err(err)?;
+    let manifest: Value = serde_json::from_slice(&std::fs::read(models.join("manifest.json")).map_err(|_| "Face models are not bundled".to_string())?).map_err(err)?;
     // Hardware (CoreML) embeddings are a separate vector space and never mix with CPU ones.
     Ok(format!(
         "{}{}",
@@ -398,7 +281,7 @@ fn model_version(app: &tauri::AppHandle, runtime: &Path) -> Result<String> {
 }
 /// The embedding space new detections use, for comparisons made outside the worker.
 pub(crate) fn current_version(app: &tauri::AppHandle) -> Option<String> {
-    runtime(app).and_then(|r| model_version(app, &r)).ok()
+    crate::ml::model_dir(app).and_then(|r| model_version(app, &r)).ok()
 }
 fn run(app: &tauri::AppHandle) -> Result<()> {
     let state = app.state::<AppState>();
@@ -406,9 +289,9 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
     if dirs.is_empty() {
         return Ok(());
     }
-    let runtime = runtime(app)?;
-    let version = &model_version(app, &runtime)?;
-    let mut worker = None;
+    let models_dir = crate::ml::model_dir(app)?;
+    let version = &model_version(app, &models_dir)?;
+    let mut models: Option<face::Models> = None;
     let mut known = references(&state, version)?;
     let mut pending = 0;
     for dir in dirs {
@@ -446,9 +329,9 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
             if frame_revision(&before.0, before.1, job.key) != job.revision {
                 continue;
             }
-            if worker.is_none() {
+            if models.is_none() {
                 publish(app, "Loading face recognition…");
-                worker = Some(Worker::start(app, &runtime, version)?);
+                models = Some(load_models(app, &models_dir, version)?);
             }
             publish(
                 app,
@@ -466,76 +349,64 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
             } else {
                 None
             };
-            let raw = state
-                .indexer
-                .cache_dir
-                .join("face-raw")
-                .join(format!("{}.rgb", job.id));
-            let reply = (|| {
+            let reply = (|| -> Result<DetectionResult> {
                 let _span = crate::media::perf::Span::new("detect");
+                let live = job.deep && ["live", "motion_embedded"].contains(&job.subtype.as_str());
                 let mut frames = Vec::new();
+                let mut still_digest = None;
                 if job.subtype == "animated" {
                     let duration = job.duration.unwrap_or(1000).max(1);
                     for ms in crate::media::video::animation_samples(&job.path, duration) {
-                        let file =
-                            crate::media::video::source_frame(&state, &job.path, ms, "animated")?;
-                        frames.push(json!({"path":file,"frame_ms":ms,"frame_source":"animated"}));
+                        let file = crate::media::video::source_frame(&state, &job.path, ms, "animated")?;
+                        frames.push(frame_from_file(&file, Some(ms), "animated")?);
                     }
                 } else {
                     if let Some(ms) = job.key {
-                        let file =
-                            crate::media::video::source_frame(&state, &job.path, ms, "motion")?;
-                        frames.push(json!({"path":file,"frame_ms":ms,"frame_source":"motion"}));
+                        let file = crate::media::video::source_frame(&state, &job.path, ms, "motion")?;
+                        frames.push(frame_from_file(&file, Some(ms), "motion")?);
                     } else {
-                        if matches!(
-                            crate::media::decode::sniff(&job.path),
-                            crate::media::decode::Kind::Heif
-                                | crate::media::decode::Kind::Avif
-                                | crate::media::decode::Kind::Raw
-                                | crate::media::decode::Kind::Jxl
-                        ) {
-                            let metadata = crate::media::metadata::probe(&job.path, false);
-                            let pixels = crate::media::decode::open_oriented(&job.path, Some(2048))
-                                .map_err(err)?
-                                .to_rgb8();
-                            let (width, height) = pixels.dimensions();
-                            let mut hash = xxhash_rust::xxh3::Xxh3::new();
-                            hash.update(&width.to_le_bytes());
-                            hash.update(&height.to_le_bytes());
-                            hash.update(pixels.as_raw());
-                            let digest = format!("x3:{:032x}", hash.digest128());
-                            if frames.is_empty()
-                                && !(job.deep
-                                    && ["live", "motion_embedded"].contains(&job.subtype.as_str()))
-                                && job.digest.as_deref() == Some(&digest)
-                            {
-                                return Ok(json!({"unchanged":true,"digest":digest,"faces":[]}));
+                        // Boxes are stored in the oriented full-size pixel space the probe reports.
+                        let metadata = crate::media::metadata::probe(&job.path, false);
+                        let (image, coord) = match (metadata.width, metadata.height) {
+                            (Some(w), Some(h)) => (
+                                crate::media::decode::open_oriented(&job.path, Some(2048)).map_err(err)?.to_rgb8(),
+                                (w as f32, h as f32),
+                            ),
+                            _ => {
+                                let full = crate::media::decode::open_oriented(&job.path, None).map_err(err)?.to_rgb8();
+                                let coord = (full.width() as f32, full.height() as f32);
+                                (shrink(full), coord)
                             }
-                            std::fs::create_dir_all(raw.parent().unwrap()).map_err(err)?;
-                            std::fs::write(&raw, pixels.as_raw()).map_err(err)?;
-                            frames.push(json!({"raw":raw,"width":width,"height":height,"digest":digest,"frame_ms":null,"frame_source":"still","coordinate_width":metadata.width,"coordinate_height":metadata.height}));
-                        } else {
-                            frames.push(
-                                json!({"path":job.path,"frame_ms":null,"frame_source":"still"}),
-                            );
+                        };
+                        let digest = pixel_digest(std::slice::from_ref(&image));
+                        if !live && job.digest.as_deref() == Some(&digest) {
+                            return Ok(DetectionResult { unchanged: true, digest, faces: Vec::new() });
                         }
+                        still_digest = Some(digest);
+                        frames.push(face::Frame { image, coord, frame_ms: None, source: "still".into() });
                     }
-                    if job.deep && ["live", "motion_embedded"].contains(&job.subtype.as_str()) {
+                    if live {
                         let motion = crate::media::commands::motion_path(&state, &job.path)?;
                         let duration = crate::media::metadata::probe(&motion, true)
                             .anim_duration_ms
                             .ok_or("Motion duration unavailable")?;
                         for i in 1..4 {
                             let ms = duration * i / 4;
-                            let file =
-                                crate::media::video::source_frame(&state, &job.path, ms, "motion")?;
-                            frames.push(json!({"path":file,"frame_ms":ms,"frame_source":"motion"}));
+                            let file = crate::media::video::source_frame(&state, &job.path, ms, "motion")?;
+                            frames.push(frame_from_file(&file, Some(ms), "motion")?);
                         }
                     }
                 }
-                worker.as_mut().unwrap().call(json!({"op":"detect","path":job.path,"pixel_digest":job.digest,"frames":frames}))
+                let digest = match still_digest {
+                    Some(d) if frames.len() == 1 => d,
+                    _ => pixel_digest(&frames.iter().map(|f| f.image.clone()).collect::<Vec<_>>()),
+                };
+                if job.digest.as_deref() == Some(&digest) {
+                    return Ok(DetectionResult { unchanged: true, digest, faces: Vec::new() });
+                }
+                let faces = face::find(models.as_mut().unwrap(), &frames)?;
+                Ok(DetectionResult { unchanged: false, digest, faces: faces.into_iter().map(Detection::from).collect() })
             })();
-            let _ = std::fs::remove_file(&raw);
             if state.face_service.cancelled.load(Ordering::Acquire) {
                 return Ok(());
             }
@@ -546,8 +417,7 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
             {
                 continue;
             }
-            let result =
-                reply.and_then(|r| serde_json::from_value::<DetectionResult>(r).map_err(err));
+            let result = reply;
             let _guard = state.indexer.gate.lock().unwrap();
             let mut local = indexing::open_folder(Path::new(&dir))?;
             if indexing::stat(&job.path).ok().as_ref() != Some(&before) {
@@ -586,24 +456,11 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
                         app,
                         format!("Could not process {}: {e}", job.path.display()),
                     );
-                    // A broken/blocked subprocess should not fail every remaining photo.
-                    if state
-                        .face_service
-                        .child
-                        .lock()
-                        .unwrap()
-                        .as_mut()
-                        .and_then(|c| c.try_wait().ok())
-                        .flatten()
-                        .is_some()
-                        || e.contains("time limit")
-                    {
-                        return Err(e);
-                    }
                 }
             }
         }
-        {
+        // Nothing committed since the last projection: this folder's database is unchanged.
+        if pending > 0 {
             let _guard = state.indexer.gate.lock().unwrap();
             if let Some(c) = state.db_conn.lock().unwrap().as_mut() {
                 if state.indexer.project(c, Path::new(&dir))? {
@@ -616,8 +473,44 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
     }
     // Classification also runs after confirmations, without rereading original images.
     classify_pending(app, version)?;
-    cluster_pending(app, version, &runtime, &mut worker)?;
+    cluster_pending(app, version)?;
     Ok(())
+}
+
+/// Detector + recogniser, on CoreML when the version asks for hardware vectors.
+fn load_models(app: &tauri::AppHandle, dir: &Path, version: &str) -> Result<face::Models> {
+    let cache = version
+        .ends_with("-coreml")
+        .then(|| app.state::<AppState>().indexer.cache_dir.join("coreml"));
+    face::Models::load(dir, cache.as_deref()).map_err(face::load_err)
+}
+
+/// Downscales so the long side is at most 2048 px (the detector's input contract).
+fn shrink(image: image::RgbImage) -> image::RgbImage {
+    let (w, h) = image.dimensions();
+    let s = 2048. / w.max(h) as f32;
+    if s >= 1. {
+        return image;
+    }
+    image::imageops::resize(&image, ((w as f32 * s).round() as u32).max(1), ((h as f32 * s).round() as u32).max(1), image::imageops::FilterType::CatmullRom)
+}
+
+/// An animation or motion frame extracted to a file; boxes are reported in its own pixels.
+fn frame_from_file(file: &Path, frame_ms: Option<i64>, source: &str) -> Result<face::Frame> {
+    let image = image::open(file).map_err(err)?.to_rgb8();
+    let coord = (image.width() as f32, image.height() as f32);
+    Ok(face::Frame { image: shrink(image), coord, frame_ms, source: source.into() })
+}
+
+/// Content digest of the pixels fed to the models, so re-saved but unchanged photos skip inference.
+fn pixel_digest(images: &[image::RgbImage]) -> String {
+    let mut hash = xxhash_rust::xxh3::Xxh3::new();
+    for image in images {
+        hash.update(&image.width().to_le_bytes());
+        hash.update(&image.height().to_le_bytes());
+        hash.update(image.as_raw());
+    }
+    format!("x3:{:032x}", hash.digest128())
 }
 
 struct Reference {
@@ -792,12 +685,6 @@ fn commit(
             .query_map(params![job.id,version],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
         tx.execute("UPDATE faces SET retired=CASE WHEN assignment_source IN ('user_confirmed','user_named_group','user_rejected','legacy') THEN 2 ELSE 1 END WHERE photo_id=?1",[job.id]).map_err(err)?;
         let mut used = HashSet::new();
-        let has_manual = old.iter().any(|f| {
-            matches!(
-                f.3.as_str(),
-                "user_confirmed" | "user_named_group" | "user_rejected" | "legacy"
-            )
-        });
         for detection in result.faces {
             let v = normalized(&detection.embedding)?;
             let (quality, blur, face_px) = detection.measures();
@@ -824,7 +711,9 @@ fn commit(
                     let bbox: [f32; 4] = serde_json::from_str(&f.2).ok()?;
                     let previous = vector(f.4.clone()?)?;
                     let score = dot(&v, &previous);
-                    if iou(&bbox, &detection.bbox) >= 0.5 && score >= 0.85 {
+                    // A user's face also matches by likeness alone, so it survives a rotate or crop that moves its box.
+                    let manual = matches!(f.3.as_str(), "user_confirmed" | "user_named_group" | "user_rejected" | "legacy");
+                    if score >= 0.85 && (manual || iou(&bbox, &detection.bbox) >= 0.5) {
                         Some((i, score))
                     } else {
                         None
@@ -849,11 +738,7 @@ fn commit(
                 .map_err(err)?;
                 id
             } else {
-                let known = if has_manual {
-                    None
-                } else {
-                    classify(&v, refs, &HashSet::new())
-                };
+                let known = classify(&v, refs, &HashSet::new());
                 let person = if let Some((r, _)) = known {
                     tx.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,1) ON CONFLICT(portable_id) DO NOTHING",params![r.name,r.uuid]).map_err(err)?;
                     Some(
@@ -867,7 +752,7 @@ fn commit(
                 } else {
                     None
                 };
-                tx.execute("INSERT INTO faces(photo_id,person_id,bbox,confidence,portable_id,assignment_source,detection_score) VALUES(?1,?2,?3,?4,lower(hex(randomblob(16))),?5,?6)",params![job.id,person,serde_json::to_string(&detection.bbox).map_err(err)?,known.map(|(_,s)|s).unwrap_or(0.),if known.is_some(){"automatic"}else if has_manual{"needs_review"}else{"unassigned"},detection.score]).map_err(err)?;
+                tx.execute("INSERT INTO faces(photo_id,person_id,bbox,confidence,portable_id,assignment_source,detection_score) VALUES(?1,?2,?3,?4,lower(hex(randomblob(16))),?5,?6)",params![job.id,person,serde_json::to_string(&detection.bbox).map_err(err)?,known.map(|(_,s)|s).unwrap_or(0.),if known.is_some(){"automatic"}else{"unassigned"},detection.score]).map_err(err)?;
                 tx.last_insert_rowid()
             };
             tx.execute(
@@ -1169,6 +1054,8 @@ fn merge_groups(groups: &mut [Group], hidden: &HashSet<String>) -> Vec<usize> {
         if a == b
             || hidden.contains(&groups[a].uuid)
             || hidden.contains(&groups[b].uuid)
+            // A group the user shaped (e.g. split off) is never merged back automatically.
+            || groups[a].members.iter().chain(&groups[b].members).any(|m| m.locked)
             || dot(&groups[a].mean, &groups[b].mean) < MERGE_SCORE
             || !groups[a].photos.is_disjoint(&groups[b].photos)
         {
@@ -1193,46 +1080,55 @@ fn merge_groups(groups: &mut [Group], hidden: &HashSet<String>) -> Vec<usize> {
 
 fn classify_pending(app: &tauri::AppHandle, version: &str) -> Result<()> {
     let state = app.state::<AppState>();
-    let _guard = state.indexer.gate.lock().unwrap();
+    let gate = state.indexer.gate.lock().unwrap();
     let refs = references(&state, version)?;
     if refs.is_empty() {
         return Ok(());
     }
-    // One connection and one transaction per folder: opening a folder DB runs its migrations.
-    let mut folders: HashMap<String, rusqlite::Connection> = HashMap::new();
-    let mut touched = HashSet::new();
-    for face in unknowns(&state, version, false)? {
+    let faces = unknowns(&state, version, false)?;
+    drop(gate);
+    let mut by_folder: HashMap<String, Vec<Unknown>> = HashMap::new();
+    for face in faces {
+        by_folder.entry(face.folder.clone()).or_default().push(face);
+    }
+    // One folder at a time: match without the gate, then write atomically and close before the next
+    // opens, so a large library never holds hundreds of databases open.
+    for (folder, faces) in by_folder {
         if state.face_service.cancelled.load(Ordering::Acquire) {
             break;
         }
-        if !folders.contains_key(&face.folder) {
-            let c = indexing::open_folder(Path::new(&face.folder))?;
-            c.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
-            folders.insert(face.folder.clone(), c);
+        let c = indexing::open_folder(Path::new(&folder))?;
+        let mut matched = Vec::new();
+        for face in &faces {
+            let rejected: HashSet<String> = c
+                .prepare("SELECT person_uuid FROM face_rejections WHERE face_uuid=?1")
+                .map_err(err)?
+                .query_map([&face.uuid], |r| r.get(0))
+                .map_err(err)?
+                .collect::<rusqlite::Result<_>>()
+                .map_err(err)?;
+            if let Some((r, score)) = classify(&face.vector, &refs, &rejected) {
+                matched.push((r, score, &face.uuid));
+            }
         }
-        let c = &folders[&face.folder];
-        let rejected: HashSet<String> = c
-            .prepare("SELECT person_uuid FROM face_rejections WHERE face_uuid=?1")
-            .map_err(err)?
-            .query_map([&face.uuid], |r| r.get(0))
-            .map_err(err)?
-            .collect::<rusqlite::Result<_>>()
-            .map_err(err)?;
-        if let Some((r, score)) = classify(&face.vector, &refs, &rejected) {
+        let _guard = state.indexer.gate.lock().unwrap();
+        c.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
+        let mut changed = 0;
+        for (r, score, face) in matched {
             c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,1) ON CONFLICT(portable_id) DO NOTHING",params![r.name,r.uuid]).map_err(err)?;
-            c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1),assignment_source='automatic',confidence=?2 WHERE portable_id=?3 AND retired=0 AND assignment_source IN ('unassigned','cluster')",params![r.uuid,score,face.uuid]).map_err(err)?;
-            touched.insert(face.folder.clone());
+            // Matched outside the gate: skip faces the user confirmed, named or rejected since.
+            changed += c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1),assignment_source='automatic',confidence=?2
+                WHERE portable_id=?3 AND retired=0 AND assignment_source IN ('unassigned','cluster')
+                AND NOT EXISTS(SELECT 1 FROM people p WHERE p.id=faces.person_id AND p.user_named=1)
+                AND NOT EXISTS(SELECT 1 FROM face_rejections WHERE face_uuid=?3 AND person_uuid=?1)",params![r.uuid,score,face]).map_err(err)?;
         }
-    }
-    for (folder, c) in folders {
-        if split_same_photo(&c, None)? > 0 {
-            touched.insert(folder);
-        }
+        changed += split_same_photo(&c, None)?;
         c.execute_batch("COMMIT").map_err(err)?;
-    }
-    for folder in touched {
-        if let Some(catalog) = state.db_conn.lock().unwrap().as_mut() {
-            state.indexer.project(catalog, Path::new(&folder))?;
+        drop(c);
+        if changed > 0 {
+            if let Some(catalog) = state.db_conn.lock().unwrap().as_mut() {
+                state.indexer.project(catalog, Path::new(&folder))?;
+            }
         }
     }
     Ok(())
@@ -1245,8 +1141,6 @@ fn classify_pending(app: &tauri::AppHandle, version: &str) -> Result<()> {
 fn cluster_pending(
     app: &tauri::AppHandle,
     version: &str,
-    runtime: &Path,
-    worker: &mut Option<Worker>,
 ) -> Result<()> {
     let state = app.state::<AppState>();
     let (mut groups, candidates) = {
@@ -1273,6 +1167,7 @@ fn cluster_pending(
     // Only good faces join or seed groups here; the rest wait for stage C.
     let mut waiting: Vec<usize> = (0..candidates.len()).filter(|&i| candidates[i].good).collect();
     let mut grouping_announced = false;
+    let mut taken = HashSet::new();
     while !waiting.is_empty() {
         if state.face_service.cancelled.load(Ordering::Acquire) {
             return Ok(());
@@ -1294,20 +1189,11 @@ fn cluster_pending(
         // 2. Group one chunk of the remaining faces.
         let chunk: Vec<usize> = rest.iter().copied().take(MAX_CLUSTER).collect();
         waiting = rest.into_iter().skip(MAX_CLUSTER).collect();
-        if worker.is_none() {
-            *worker = Some(Worker::start(app, runtime, version)?);
-        }
         if !grouping_announced {
             publish(app, "Grouping unknown faces…");
             grouping_announced = true;
         }
-        let result = worker.as_mut().unwrap().call(
-            json!({"op":"cluster","vectors":chunk.iter().map(|&i|&candidates[i].vector).collect::<Vec<_>>()}),
-        )?;
-        let labels: Vec<i64> = serde_json::from_value(result["labels"].clone()).map_err(err)?;
-        if labels.len() != chunk.len() {
-            return Err("Invalid cluster response".into());
-        }
+        let labels = hdbscan(&chunk.iter().map(|&i| candidates[i].vector.as_slice()).collect::<Vec<_>>())?;
         let mut members: HashMap<i64, Vec<usize>> = HashMap::new();
         for (&i, &label) in chunk.iter().zip(&labels) {
             if label >= 0 {
@@ -1316,10 +1202,8 @@ fn cluster_pending(
         }
         let mut labels_sorted: Vec<i64> = members.keys().copied().collect();
         labels_sorted.sort();
-        let mut taken = HashSet::new();
         for label in labels_sorted {
-            // shortcut: the bundled worker still clusters with min_cluster_size=2; small groups are
-            // dropped here instead. Move MIN_GROUP into face_pipeline.py on the next runtime rebuild.
+            // HDBSCAN keeps pairs (min_cluster_size=2, as before); smaller groups are dropped here.
             let faces = &one_per_photo(&members[&label], &candidates);
             if faces.len() < MIN_GROUP {
                 continue;
@@ -1384,8 +1268,10 @@ fn cluster_pending(
     }
 
     let _guard = state.indexer.gate.lock().unwrap();
-    let mut folders: HashMap<String, rusqlite::Connection> = HashMap::new();
-    let mut touched = HashSet::new();
+    // Writes grouped by folder (group moves, evictions, assignments), so each folder commits and
+    // closes before the next opens: a large library never holds hundreds of databases open.
+    type Writes<'a> = (Vec<(&'a String, &'a String)>, Vec<&'a String>, Vec<(&'a String, String)>);
+    let mut work: HashMap<String, Writes> = HashMap::new();
     // Saved groups that were merged away: move their remaining faces to the surviving group.
     // shortcut: a face the user rejected from the survivor still moves with its group; the
     // same-photo split below and the user's Reject undo it. Revisit if merges feel wrong.
@@ -1403,71 +1289,55 @@ fn cluster_pending(
             rows
         };
         for folder in held {
-            if !folders.contains_key(&folder) {
-                let c = indexing::open_folder(Path::new(&folder))?;
-                c.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
-                folders.insert(folder.clone(), c);
-            }
-            let c = &folders[&folder];
-            let name = format!("Person #{}", &new[..new.len().min(6)]);
-            c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0) ON CONFLICT(portable_id) DO NOTHING", params![name, new]).map_err(err)?;
-            let moved = c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1)
-                WHERE retired=0 AND person_id=(SELECT id FROM people WHERE portable_id=?2 AND user_named=0)", params![new, old]).map_err(err)?;
-            if moved > 0 {
-                touched.insert(folder);
-            }
+            work.entry(folder).or_default().0.push((old, new));
         }
     }
     for (folder, face) in &evicted {
-        if !folders.contains_key(folder) {
-            let c = indexing::open_folder(Path::new(folder))?;
-            c.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
-            folders.insert(folder.clone(), c);
-        }
-        let c = &folders[folder];
-        let person = new_uuid();
-        let name = format!("Person #{}", &person[..person.len().min(6)]);
-        c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0) ON CONFLICT(portable_id) DO NOTHING", params![name, person]).map_err(err)?;
-        if c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1) WHERE portable_id=?2 AND retired=0 AND assignment_source='cluster'", params![person, face]).map_err(err)? > 0 {
-            touched.insert(folder.clone());
-        }
+        work.entry(folder.clone()).or_default().1.push(face);
     }
     for (face, group) in candidates.iter().zip(chosen) {
+        // Noise keeps (or gets) its own one-face identity; it can still join a group on a later run.
+        let person = group.or_else(|| face.person.clone()).unwrap_or_else(new_uuid);
+        if face.person.as_deref() != Some(person.as_str()) {
+            work.entry(face.folder.clone()).or_default().2.push((&face.uuid, person));
+        }
+    }
+    let mut touched = HashSet::new();
+    for (folder, (moves, evicted, assigned)) in work {
         if state.face_service.cancelled.load(Ordering::Acquire) {
             break;
         }
-        // Noise keeps (or gets) its own one-face identity; it can still join a group on a later run.
-        let person = match group.or_else(|| face.person.clone()) {
-            Some(p) => p,
-            None => new_uuid(),
-        };
-        if face.person.as_deref() == Some(person.as_str()) {
-            continue;
+        let c = indexing::open_folder(Path::new(&folder))?;
+        c.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
+        let mut changed = 0;
+        for (old, new) in moves {
+            let name = format!("Person #{}", &new[..new.len().min(6)]);
+            c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0) ON CONFLICT(portable_id) DO NOTHING", params![name, new]).map_err(err)?;
+            changed += c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1)
+                WHERE retired=0 AND person_id=(SELECT id FROM people WHERE portable_id=?2 AND user_named=0)", params![new, old]).map_err(err)?;
         }
-        if !folders.contains_key(&face.folder) {
-            let c = indexing::open_folder(Path::new(&face.folder))?;
-            c.execute_batch("BEGIN IMMEDIATE").map_err(err)?;
-            folders.insert(face.folder.clone(), c);
+        for face in evicted {
+            let person = new_uuid();
+            let name = format!("Person #{}", &person[..person.len().min(6)]);
+            c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0) ON CONFLICT(portable_id) DO NOTHING", params![name, person]).map_err(err)?;
+            changed += c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1) WHERE portable_id=?2 AND retired=0 AND assignment_source='cluster'", params![person, face]).map_err(err)?;
         }
-        let c = &folders[&face.folder];
-        let name = format!("Person #{}", &person[..person.len().min(6)]);
-        c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0) ON CONFLICT(portable_id) DO NOTHING",params![name,person]).map_err(err)?;
-        // A name/confirmation may have been saved while grouping ran. Never overwrite it.
-        let changed = c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1),assignment_source='cluster',confidence=0
-            WHERE portable_id=?2 AND retired=0 AND assignment_source IN ('unassigned','cluster')
-            AND person_id IS NOT (SELECT id FROM people WHERE portable_id=?1)
-            AND NOT EXISTS(SELECT 1 FROM people p WHERE p.id=faces.person_id AND p.user_named=1)
-            AND NOT EXISTS(SELECT 1 FROM face_rejections WHERE face_uuid=?2 AND person_uuid=?1)
-            AND NOT EXISTS(SELECT 1 FROM people WHERE portable_id=?1 AND user_named=1)",params![person,face.uuid]).map_err(err)?;
+        for (face, person) in assigned {
+            let name = format!("Person #{}", &person[..person.len().min(6)]);
+            c.execute("INSERT INTO people(name,portable_id,user_named) VALUES(?1,?2,0) ON CONFLICT(portable_id) DO NOTHING",params![name,person]).map_err(err)?;
+            // A name/confirmation may have been saved while grouping ran. Never overwrite it.
+            changed += c.execute("UPDATE faces SET person_id=(SELECT id FROM people WHERE portable_id=?1),assignment_source='cluster',confidence=0
+                WHERE portable_id=?2 AND retired=0 AND assignment_source IN ('unassigned','cluster')
+                AND person_id IS NOT (SELECT id FROM people WHERE portable_id=?1)
+                AND NOT EXISTS(SELECT 1 FROM people p WHERE p.id=faces.person_id AND p.user_named=1)
+                AND NOT EXISTS(SELECT 1 FROM face_rejections WHERE face_uuid=?2 AND person_uuid=?1)
+                AND NOT EXISTS(SELECT 1 FROM people WHERE portable_id=?1 AND user_named=1)",params![person,face]).map_err(err)?;
+        }
+        changed += split_same_photo(&c, None)?;
+        c.execute_batch("COMMIT").map_err(err)?;
         if changed > 0 {
-            touched.insert(face.folder.clone());
-        }
-    }
-    for (folder, c) in folders {
-        if split_same_photo(&c, None)? > 0 {
             touched.insert(folder);
         }
-        c.execute_batch("COMMIT").map_err(err)?;
     }
     if touched.is_empty() {
         return Ok(());
@@ -1480,6 +1350,18 @@ fn cluster_pending(
     let _ = app.emit("people_updated", ());
     Ok(())
 }
+/// HDBSCAN labels (-1 = noise) with the settings the Python worker used through scikit-learn:
+/// min_cluster_size=2, min_samples=2, Euclidean distance over unit vectors.
+fn hdbscan(vectors: &[&[f32]]) -> Result<Vec<i64>> {
+    if vectors.len() < 2 {
+        return Ok(vec![-1; vectors.len()]);
+    }
+    let data = ndarray::Array2::from_shape_fn((vectors.len(), DIM), |(i, j)| vectors[i][j] as f64);
+    let params = hdbscan_rs::HdbscanParams { min_cluster_size: 2, min_samples: Some(2), ..Default::default() };
+    let labels = hdbscan_rs::Hdbscan::new(params).fit_predict(&data.view()).map_err(|e| format!("{e:?}"))?;
+    Ok(labels.into_iter().map(i64::from).collect())
+}
+
 fn new_uuid() -> String {
     let mut bytes = [0u8; 16];
     let seed = std::time::SystemTime::now()
@@ -1557,6 +1439,10 @@ mod tests {
         // A hidden person is never merged, however alike.
         let mut groups = vec![group("a", 1.0, &[1, 2]), group("b", 0.95, &[3, 4])];
         assert_eq!(merge_groups(&mut groups, &HashSet::from(["b".to_string()])), vec![0, 1]);
+        // Nor is a group holding a face the user placed (one they split off stays split).
+        let mut groups = vec![group("a", 1.0, &[1, 2]), group("b", 0.95, &[3, 4])];
+        groups[1].members.push(Member { folder: String::new(), face: String::new(), vector: vec![], good: true, locked: true, candidate: None });
+        assert_eq!(merge_groups(&mut groups, &HashSet::new()), vec![0, 1]);
     }
 
     #[test]
