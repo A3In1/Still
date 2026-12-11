@@ -227,7 +227,10 @@ pub async fn export_live(
         let in_library = {
             let guard = state.db_conn.lock().unwrap();
             let c = guard.as_ref().ok_or("Database not initialized")?;
-            let key = crate::paths::key(Path::new(&destination)).unwrap_or_else(|| destination.clone());
+            // Canonical like catalog paths, so 8.3 names, junctions and `..` cannot dodge the check.
+            let dest = Path::new(&destination);
+            let canonical = dest.parent().zip(dest.file_name()).and_then(|(dir, name)| Some(crate::paths::canonical(dir).ok()?.join(name)));
+            let key = crate::paths::key(canonical.as_deref().unwrap_or(dest)).unwrap_or_else(|| destination.clone());
             c.query_row("SELECT 1 FROM photos WHERE path=?1 COLLATE NOCASE", [&key], |_| Ok(()))
                 .optional()
                 .map_err(err)?

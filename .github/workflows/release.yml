@@ -12,6 +12,9 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      # Each job merges its platform into the release's latest.json; running them one at a time
+      # stops a later upload from overwriting an earlier platform's entry.
+      max-parallel: 1
       matrix:
         include:
           - runner: macos-latest # Apple Silicon

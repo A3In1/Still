@@ -832,7 +832,7 @@ impl Indexer {
                 "SELECT face_uuid,person_uuid,name,rejected FROM pending_faces WHERE folder=?1",
             )
             .map_err(err)?
-            .query_map([dir.to_str().unwrap()], |r| {
+            .query_map([crate::paths::key(dir).ok_or("Non-UTF8 folder")?], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .map_err(err)?

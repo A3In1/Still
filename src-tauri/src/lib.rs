@@ -116,7 +116,7 @@ pub(crate) fn reconcile(app: &tauri::AppHandle, path: &std::path::Path) -> index
     });
     let _ = app.emit(
         "index_status",
-        serde_json::json!({"path":path.to_string_lossy(),"errors":report.errors}),
+        serde_json::json!({"path":paths::key(path).unwrap_or_else(|| path.to_string_lossy().into_owned()),"errors":report.errors}),
     );
     // Errors reach the UI through index_status; they need no timeline reload.
     if report.folders_refreshed > 0 || report.missing > 0 {
@@ -147,7 +147,7 @@ fn start_watcher(path: String, app: tauri::AppHandle) -> Result<(), String> {
     app.asset_protocol_scope()
         .allow_directory(&root, true)
         .map_err(|e| e.to_string())?;
-    let key = root.to_string_lossy().to_string();
+    let key = paths::key(&root).ok_or("Non-UTF8 folder")?;
     let mut watchers = state.watchers.lock().unwrap();
     if watchers.contains_key(&key) {
         return Ok(());

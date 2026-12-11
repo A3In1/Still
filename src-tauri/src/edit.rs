@@ -385,7 +385,7 @@ pub async fn export_photos(ids: Vec<i64>, destination: String, options: ExportOp
             }
             let _ = app.emit("export_progress", serde_json::json!({"done":done,"total":list.len()}));
             match export_one(item, &dest, &options) {
-                Ok(names) => report.paths.extend(names.iter().map(|n| dest.join(n).to_string_lossy().into_owned())),
+                Ok(names) => report.paths.extend(names.iter().map(|n| { let p = dest.join(n); crate::paths::key(&p).unwrap_or_else(|| p.to_string_lossy().into_owned()) })),
                 Err(e) => report.errors.push(format!("{}: {e}", item.path.display())),
             }
         }
