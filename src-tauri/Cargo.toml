@@ -36,6 +36,8 @@ image = { version = "0.25.10", features = ["webp"] }
 thumbhash = "0.1.0"
 base64 = "0.23.1"
 chrono = "0.4.45"
+# Canonical paths without Windows' \\?\ prefix (already a Tauri dependency).
+dunce = "1"
 notify = "6.1.1"
 kamadak-exif = "0.6.1"
 reverse_geocoder = "4.1.1"
@@ -45,9 +47,14 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 webp = "0.3.1"
 tauri-plugin-updater = "2"
 # ONNX Runtime for the on-device models (ml/); prebuilt binaries are fetched at build time.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31", "coreml"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31"] }
 hdbscan-rs = "0.6.1"
 ndarray = "0.16"
+
+
+# CoreML only ships in the macOS ONNX Runtime builds; asking for it elsewhere finds no prebuilt binary.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["coreml"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

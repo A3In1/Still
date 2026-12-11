@@ -272,7 +272,7 @@ fn model_version(app: &tauri::AppHandle, models: &Path) -> Result<String> {
         manifest["version"]
             .as_str()
             .ok_or("Invalid face model manifest")?,
-        if setting(&state, "hardwareFaces") {
+        if cfg!(target_os = "macos") && setting(&state, "hardwareFaces") {
             "-coreml"
         } else {
             ""

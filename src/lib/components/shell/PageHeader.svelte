@@ -1,5 +1,6 @@
 <script lang="ts">
   import { GRID_LABELS } from '../../gridSize';
+  import { modKey } from '../../platform';
   import type { PhotosTab } from '../../types';
   export let title: string;
   export let subtitle = '';
@@ -47,7 +48,7 @@
           <span class="divider"></span>
           <button
             class="icon-btn"
-            title="Photo size: {densityLabels[density]} (pinch, or ⌘+ / ⌘−)"
+            title="Photo size: {densityLabels[density]} (pinch, or {modKey}+ / {modKey}−)"
             aria-label="Change photo size, currently {densityLabels[density]}"
             on:click={() => onDensity((density + 1) % GRID_LABELS.length)}
           >

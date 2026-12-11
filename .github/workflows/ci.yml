@@ -1,0 +1,107 @@
+name: CI
+
+# Builds and tests Still on every desktop OS it supports, and packages Windows and Linux test
+# installers (unsigned, no updater files) as workflow artifacts.
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-latest, ubuntu-22.04, windows-latest]
+    name: test (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - run: npm ci
+
+      # tauri::generate_context! embeds the built frontend, so it must exist before cargo runs.
+      - run: npm run build
+
+      - run: cargo test --locked
+        working-directory: src-tauri
+
+  package:
+    needs: test
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-22.04
+            bundles: deb,appimage
+          - runner: windows-latest
+            bundles: nsis
+    name: package (${{ matrix.runner }})
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+
+      - uses: actions/cache@v6
+        with:
+          path: src-tauri/resources/models/*.onnx
+          key: models-${{ hashFiles('scripts/fetch_models.sh') }}
+
+      - run: npm ci
+
+      - run: bash scripts/fetch_models.sh
+        shell: bash
+
+      # Debug build: no LTO, so it finishes quickly. Updater artifacts need the signing key, which PRs don't get.
+      - run: npx tauri build --debug --bundles ${{ matrix.bundles }} --config '{"bundle":{"createUpdaterArtifacts":false}}'
+        shell: bash
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: still-${{ runner.os }}
+          path: |
+            src-tauri/target/debug/bundle/deb/*.deb
+            src-tauri/target/debug/bundle/appimage/*.AppImage
+            src-tauri/target/debug/bundle/nsis/*.exe
+          if-no-files-found: error

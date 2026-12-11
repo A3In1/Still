@@ -52,11 +52,19 @@ pub fn session(path: &Path, coreml: Option<&Path>, optimize: bool) -> Result<Ses
         builder = builder.with_optimization_level(ort::session::builder::GraphOptimizationLevel::Disable).map_err(err)?;
     }
     if let Some(cache) = coreml {
-        let ep = ort::ep::CoreML::default()
-            .with_model_cache_dir(cache.display())
-            .build()
-            .error_on_failure();
-        builder = builder.with_execution_providers([ep]).map_err(|_| "CoreML unavailable".to_string())?;
+        #[cfg(target_os = "macos")]
+        {
+            let ep = ort::ep::CoreML::default()
+                .with_model_cache_dir(cache.display())
+                .build()
+                .error_on_failure();
+            builder = builder.with_execution_providers([ep]).map_err(|_| "CoreML unavailable".to_string())?;
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = cache;
+            return Err("CoreML unavailable".into());
+        }
     }
     builder.commit_from_file(path).map_err(err)
 }

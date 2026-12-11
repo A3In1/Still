@@ -4753,6 +4753,7 @@ dependencies = [
  "base64 0.23.1",
  "cc",
  "chrono",
+ "dunce",
  "hdbscan-rs",
  "image",
  "kamadak-exif",

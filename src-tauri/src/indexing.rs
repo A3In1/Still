@@ -319,7 +319,7 @@ impl Indexer {
             .map_err(err)
     }
     pub fn register(&self, path: &str) -> Result<PathBuf> {
-        let p = std::fs::canonicalize(path).map_err(err)?;
+        let p = crate::paths::canonical(path).map_err(err)?;
         if p.starts_with(&self.cache_dir)
             || p.starts_with(&self.data_dir)
             || !p.is_dir()
@@ -330,7 +330,7 @@ impl Indexer {
         self.settings()?
             .execute(
                 "INSERT OR IGNORE INTO roots VALUES(?1)",
-                [p.to_str().ok_or("Non-UTF8 folder")?],
+                [crate::paths::key(&p).ok_or("Non-UTF8 folder")?],
             )
             .map_err(err)?;
         Ok(p)
@@ -340,7 +340,7 @@ impl Indexer {
         let local = open_folder(dir)?;
         self.apply_pending(&local, dir)?;
         drop(local);
-        let folder = dir.to_str().ok_or("Non-UTF8 folder")?;
+        let folder = &crate::paths::key(dir).ok_or("Non-UTF8 folder")?;
         prepare_search(catalog)?;
         catalog
             .execute(
@@ -940,9 +940,18 @@ mod tests {
         let conn = db::init_db(base.join("cache/catalog.db").to_str().unwrap()).unwrap();
         prepare_search(&conn).unwrap();
         let catalog = Mutex::new(Some(conn));
-        let root = std::fs::canonicalize(&root).unwrap();
+        let root = crate::paths::canonical(&root).unwrap();
         let report = indexer.scan(&root, &catalog, |_| {});
         assert!(report.errors.is_empty(), "{:?}", report.errors);
+        {
+            // Catalog paths are `folder || '/' || name` with `/` separators on every OS (paths.rs).
+            let guard = catalog.lock().unwrap();
+            let (path, folder): (String, String) = guard.as_ref().unwrap()
+                .query_row("SELECT path,folder_path FROM photos WHERE path LIKE '%a.jpg'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+                .unwrap();
+            assert_eq!(folder, crate::paths::key(&root).unwrap());
+            assert_eq!(path, crate::paths::key(&root.join("a.jpg")).unwrap());
+        }
 
         let available = |c: &Connection| -> i64 {
             c.query_row("SELECT COUNT(*) FROM photos WHERE available=1", [], |r| r.get(0)).unwrap()
@@ -965,7 +974,7 @@ mod tests {
         // A case-only rename keeps the row (favorites, faces), on case-sensitive and -insensitive volumes alike.
         let portable_id = |name: &str| -> Option<String> {
             catalog.lock().unwrap().as_ref().unwrap()
-                .query_row("SELECT portable_id FROM photos WHERE path=?1 AND available=1", [root.join(name).to_str().unwrap()], |r| r.get(0))
+                .query_row("SELECT portable_id FROM photos WHERE path=?1 AND available=1", [crate::paths::key(&root.join(name)).unwrap()], |r| r.get(0))
                 .optional()
                 .unwrap()
         };

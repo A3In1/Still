@@ -16,12 +16,23 @@ jobs:
         include:
           - runner: macos-latest # Apple Silicon
             target: aarch64-apple-darwin
-          # shortcut: no Intel/Windows/Linux release yet; the models now run in Rust (ort), so adding
-          # windows-latest / ubuntu-22.04 rows here is mostly packaging work.
+          # .deb + AppImage; 22.04 keeps the glibc floor low enough for older distros.
+          - runner: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          # NSIS installer (unsigned: SmartScreen warns until a code-signing certificate exists).
+          - runner: windows-latest
+            target: x86_64-pc-windows-msvc
+          # shortcut: no Intel Mac build yet.
     name: build (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
+
+      - name: Linux build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
 
       - uses: actions/setup-node@v7
         with:
@@ -44,6 +55,7 @@ jobs:
       - run: npm ci
 
       - run: bash scripts/fetch_models.sh
+        shell: bash
 
       - uses: tauri-apps/tauri-action@v1
         env:

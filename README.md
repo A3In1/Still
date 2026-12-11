@@ -5,7 +5,7 @@
 <h1 align="center">Still</h1>
 
 <p align="center">
-  A private, local photo library for macOS. Your photos stay in your folders and never leave your Mac.<br>
+  A private, local photo library for macOS, Windows and Linux. Your photos stay in your folders and never leave your computer.<br>
   <a href="https://a3in1.github.io/Still/"><b>Download</b></a> ·
   <a href="https://github.com/A3In1/Still/releases">Releases</a>
 </p>
@@ -28,12 +28,18 @@
 ## Install
 
 1. Download the latest `.dmg` from the [website](https://a3in1.github.io/Still/) or [Releases](https://github.com/A3In1/Still/releases/latest).
-   Requires **macOS 11+ on Apple Silicon** (M1 or newer). Intel, Windows and Linux builds are planned.
+   Requires **macOS 11+ on Apple Silicon** (M1 or newer). Intel Mac builds are planned.
 2. Open the DMG and drag **Still** into **Applications**.
 3. The first time you open it, macOS may say it can't verify the developer, because the app isn't notarized yet. Go to **System Settings → Privacy & Security** and click **Open Anyway**. Or run:
    ```sh
    xattr -dr com.apple.quarantine /Applications/Still.app
    ```
+
+### Windows and Linux
+
+- **Windows 10/11 (x64):** run `Still_<version>_x64-setup.exe` from [Releases](https://github.com/A3In1/Still/releases/latest). The installer isn't code-signed yet, so SmartScreen may warn: choose **More info → Run anyway**.
+- **Linux (x64):** install the `.deb` (`sudo apt install ./Still_<version>_amd64.deb`) or make the `.AppImage` executable and run it. Needs WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 38+).
+- Keyboard shortcuts use **Ctrl** where this guide says **⌘**. The Apple-hardware face recognition setting is macOS-only. Video thumbnails need `ffmpeg` on your `PATH`; Live Photo stills, long-exposure effects and animated-image playback in the grid currently use macOS frameworks and are not available yet.
 
 ### Updating
 

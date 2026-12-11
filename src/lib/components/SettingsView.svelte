@@ -5,6 +5,7 @@
   import { theme, type Theme } from './shell/theme';
   import { scanPath, scanFolder, pickFolder, importState, indexStatus, libraryStats, scanCompleted } from './shell/library';
   import { formatBytes, formatCount } from '../utils';
+  import { isMac } from '../platform';
 
   let photoCount = 0;
   let indexedFolders: string[] = [];
@@ -85,7 +86,7 @@
     <label class="row">Play Live Photos on hover<input type="checkbox" bind:checked={$mediaSettings.hoverLive} on:change={save} /></label>
     <label class="row">Animate images in grid<select bind:value={$mediaSettings.gifMode} on:change={save}><option value="always">Always</option><option value="hover">On hover</option><option value="never">Never</option></select></label>
     <label class="row">Deep scan Live Photos for faces<input type="checkbox" bind:checked={$mediaSettings.deepScan} on:change={save} /></label>
-    <label class="row">Use Apple hardware for face recognition (re-scans faces)<input type="checkbox" bind:checked={$mediaSettings.hardwareFaces} on:change={save} /></label>
+    {#if isMac}<label class="row">Use Apple hardware for face recognition (re-scans faces)<input type="checkbox" bind:checked={$mediaSettings.hardwareFaces} on:change={save} /></label>{/if}
     <label class="row">Media cache limit<select bind:value={$mediaSettings.cacheGb} on:change={save}>{#each [1, 2, 5, 10] as gb}<option value={gb}>{gb} GB</option>{/each}</select></label>
     {#if saveError}<p class="note error" role="status">{saveError}</p>{/if}
   </section>

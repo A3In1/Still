@@ -471,7 +471,7 @@ pub async fn edit_photos(ids: Vec<i64>, edit: Edit, copy: bool, app: AppHandle) 
                 Ok((path, is_copy)) => {
                     report.copies += is_copy as usize;
                     dirs.extend(path.parent().map(Path::to_path_buf));
-                    report.paths.push(path.to_string_lossy().into_owned());
+                    report.paths.push(crate::paths::key(&path).unwrap_or_else(|| path.to_string_lossy().into_owned()));
                 }
                 Err(e) => report.errors.push(format!("{}: {e}", item.path.display())),
             }
@@ -568,6 +568,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    // xattrs and Finder locks (chflags) are macOS features.
+    #[cfg(target_os = "macos")]
     #[test]
     fn replace_keeps_mode_and_xattrs() {
         use std::os::unix::fs::PermissionsExt;

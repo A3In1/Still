@@ -227,7 +227,8 @@ pub async fn export_live(
         let in_library = {
             let guard = state.db_conn.lock().unwrap();
             let c = guard.as_ref().ok_or("Database not initialized")?;
-            c.query_row("SELECT 1 FROM photos WHERE path=?1 COLLATE NOCASE", [&destination], |_| Ok(()))
+            let key = crate::paths::key(Path::new(&destination)).unwrap_or_else(|| destination.clone());
+            c.query_row("SELECT 1 FROM photos WHERE path=?1 COLLATE NOCASE", [&key], |_| Ok(()))
                 .optional()
                 .map_err(err)?
                 .is_some()
