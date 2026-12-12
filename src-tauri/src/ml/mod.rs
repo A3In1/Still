@@ -1,8 +1,11 @@
 //! On-device models, run in-process through ONNX Runtime (`ort`) on macOS, Windows and Linux.
 //! Faces (buffalo_l), eyes (2d106 landmarks), text (PP-OCRv5 mobile) and look-alike photos
-//! (DINOv2-small). Models ship in `resources/models`; nothing is downloaded at run time.
+//! (DINOv2-small). Models ship in `resources/models`. Only a face model that a future manifest
+//! leaves out of the bundle is downloaded (from the manifest's address, checked by sha256; see fetch).
 pub mod embed;
 pub mod face;
+pub mod fetch;
+pub mod manifest;
 pub mod ocr;
 pub mod pass;
 

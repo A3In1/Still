@@ -1,5 +1,6 @@
 //! Inference runs outside database locks. Only this Rust service commits detections.
 //! Models run in-process through ONNX Runtime (ml/face.rs); there is no Python worker any more.
+use crate::ml::manifest::{set_tuning, tuning, Manifest};
 use crate::{indexing, ml::face, AppState};
 use rusqlite::{params, OptionalExtension};
 use serde::Serialize;
@@ -30,13 +31,13 @@ const MAX_CLUSTER: usize = 2048;
 // Quality gate: smaller or blurrier faces are stored and may be recognised, but never seed clusters or references.
 pub(crate) const MIN_FACE_PX: f64 = 48.;
 pub(crate) const MIN_BLUR: f64 = 40.;
-/// Detections below this confidence (often half-cut, occluded or not a face) never seed groups.
-pub(crate) const MIN_DET: f64 = 0.7;
 const MAX_EXEMPLARS: usize = 12;
 const EXEMPLAR_POOL: usize = 48;
 /// SQL predicate over a `faces` row aliased `f`; rows scanned before quality was stored stay eligible.
+/// Detections below the model's `min_det` (often half-cut, occluded or not a face) never seed groups.
 pub(crate) fn eligible_sql() -> String {
-    format!("(f.face_px IS NULL OR f.face_px>={MIN_FACE_PX}) AND (f.blur IS NULL OR f.blur>={MIN_BLUR}) AND (f.detection_score IS NULL OR f.detection_score>={MIN_DET})")
+    let min_det = tuning().min_det;
+    format!("(f.face_px IS NULL OR f.face_px>={MIN_FACE_PX}) AND (f.blur IS NULL OR f.blur>={MIN_BLUR}) AND (f.detection_score IS NULL OR f.detection_score>={min_det})")
 }
 
 #[derive(Clone, Default, Serialize)]
@@ -262,16 +263,16 @@ fn setting(state: &AppState, key: &str) -> bool {
         .unwrap_or(false)
 }
 /// The embedding space: the manifest's version (unchanged from the Python worker, whose vectors
-/// these match), plus "-coreml" for hardware vectors, which never mix with CPU ones.
+/// these match), plus "-coreml" for hardware vectors, which never mix with CPU ones. Reading the
+/// manifest also puts its model's thresholds in force.
 fn model_version(app: &tauri::AppHandle, models: &Path) -> Result<String> {
     let state = app.state::<AppState>();
-    let manifest: Value = serde_json::from_slice(&std::fs::read(models.join("manifest.json")).map_err(|_| "Face models are not bundled".to_string())?).map_err(err)?;
+    let manifest = Manifest::read(models)?;
+    set_tuning(manifest.thresholds);
     // Hardware (CoreML) embeddings are a separate vector space and never mix with CPU ones.
     Ok(format!(
         "{}{}",
-        manifest["version"]
-            .as_str()
-            .ok_or("Invalid face model manifest")?,
+        manifest.version,
         if setting(&state, "hardwareFaces") {
             "-coreml"
         } else {
@@ -477,12 +478,14 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
     Ok(())
 }
 
-/// Detector + recogniser, on CoreML when the version asks for hardware vectors.
+/// Detector + recogniser, on CoreML when the version asks for hardware vectors. Downloads any the
+/// bundle leaves out first (a no-op for today's bundle, which has them all).
 fn load_models(app: &tauri::AppHandle, dir: &Path, version: &str) -> Result<face::Models> {
     let cache = version
         .ends_with("-coreml")
         .then(|| app.state::<AppState>().indexer.cache_dir.join("coreml"));
-    face::Models::load(dir, cache.as_deref()).map_err(face::load_err)
+    let files = crate::ml::fetch::ensure(app, dir, &Manifest::read(dir)?, &|m| publish(app, m))?;
+    face::Models::open(files, cache.as_deref()).map_err(face::load_err)
 }
 
 /// Downscales so the long side is at most 2048 px (the detector's input contract).
@@ -655,7 +658,8 @@ fn classify<'a>(
             second = second.max(score);
         }
     }
-    best.filter(|(_, s)| *s >= 0.65 && *s - second >= 0.08)
+    let t = tuning();
+    best.filter(|(_, s)| *s >= t.classify && *s - second >= t.classify_margin)
 }
 fn iou(a: &[f32; 4], b: &[f32; 4]) -> f32 {
     let inter =
@@ -684,6 +688,7 @@ fn commit(
         let old:Vec<(i64,String,String,String,Option<Vec<u8>>,Option<i64>,Option<String>)>=tx.prepare("SELECT f.id,f.portable_id,f.bbox,f.assignment_source,e.vector,f.frame_ms,f.frame_source FROM faces f LEFT JOIN face_embeddings e ON e.face_id=f.id AND e.model_version=?2 WHERE f.photo_id=?1 AND f.retired<>1").map_err(err)?
             .query_map(params![job.id,version],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?,r.get(6)?))).map_err(err)?.collect::<rusqlite::Result<_>>().map_err(err)?;
         tx.execute("UPDATE faces SET retired=CASE WHEN assignment_source IN ('user_confirmed','user_named_group','user_rejected','legacy') THEN 2 ELSE 1 END WHERE photo_id=?1",[job.id]).map_err(err)?;
+        let rematch = tuning().rematch;
         let mut used = HashSet::new();
         for detection in result.faces {
             let v = normalized(&detection.embedding)?;
@@ -709,11 +714,18 @@ fn commit(
                         return None;
                     }
                     let bbox: [f32; 4] = serde_json::from_str(&f.2).ok()?;
-                    let previous = vector(f.4.clone()?)?;
+                    let overlap = iou(&bbox, &detection.bbox);
+                    let Some(previous) = f.4.clone().and_then(vector) else {
+                        // No vector in this model's space: the face was found by an earlier model
+                        // (a model update, or the hardware-faces setting changed). It keeps its
+                        // identity, and so the user's confirmations, when the box is in the same
+                        // place. Scores here are overlaps, ranked below any likeness match.
+                        return (overlap >= 0.5).then_some((i, overlap - 1.));
+                    };
                     let score = dot(&v, &previous);
                     // A user's face also matches by likeness alone, so it survives a rotate or crop that moves its box.
                     let manual = matches!(f.3.as_str(), "user_confirmed" | "user_named_group" | "user_rejected" | "legacy");
-                    if score >= 0.85 && (manual || iou(&bbox, &detection.bbox) >= 0.5) {
+                    if score >= rematch && (manual || overlap >= 0.5) {
                         Some((i, score))
                     } else {
                         None
@@ -965,24 +977,11 @@ fn unnamed_groups(state: &AppState, version: &str) -> Result<Vec<Group>> {
         .collect())
 }
 
-/// Similarity a waiting face needs to join an existing unnamed group, and its lead over the runner-up.
-/// Deliberately stricter than splitting: a wrong join mixes two people, a missed one is a merge suggestion.
-const JOIN_SCORE: f32 = 0.6;
-const JOIN_MARGIN: f32 = 0.05;
-/// Stage B: two groups whose average faces are this alike are one person (on the user's library
-/// 2026-12-01, merging at 0.6–0.65 gave the same 36 groups from 86; 0.5 starts joining more).
-const MERGE_SCORE: f32 = 0.6;
-/// Stage C: a face left out of every group (noise, small, blurry, side-on) joins the closest group
-/// when it is this alike and clearly ahead of the runner-up. It never changes the group's average.
-const LEFTOVER_SCORE: f32 = 0.5;
-const LEFTOVER_MARGIN: f32 = 0.08;
-/// Final fit check: a face less alike than this to the rest of its group (the group's average
-/// without it) is taken out. On the user's library 2026-12-01, 0.35 removed exactly the odd faces
-/// a 2-way split flagged (25 of 1317) and none from the 500-face group; 0.4 starts cutting into it.
-const MIN_FIT: f32 = 0.35;
+// Grouping thresholds (join, merge, leftover, fit check) come with the model: see ml/manifest.rs.
 
 /// Members (by index) that don't fit the rest of their group. Locked (user-placed) faces stay.
 fn misfits(members: &[Member]) -> Vec<usize> {
+    let min_fit = tuning().min_fit;
     let any_good = members.iter().any(|m| m.good);
     let counted = |m: &Member| m.good || !any_good;
     let mut sum = vec![0f32; DIM];
@@ -998,7 +997,7 @@ fn misfits(members: &[Member]) -> Vec<usize> {
                 return false;
             }
             let rest: Vec<f32> = if counted(m) { sum.iter().zip(&m.vector).map(|(a, b)| a - b).collect() } else { sum.clone() };
-            normalized(&rest).map(|r| dot(&r, &m.vector) < MIN_FIT).unwrap_or(false)
+            normalized(&rest).map(|r| dot(&r, &m.vector) < min_fit).unwrap_or(false)
         })
         .collect()
 }
@@ -1029,6 +1028,7 @@ fn best_group(v: &[f32], photo: i64, groups: &[Group], rejected: &HashSet<(Strin
 /// Returns each group's surviving index; earlier groups (already saved ones) survive. People the
 /// user hid are never merged, so hiding someone sticks.
 fn merge_groups(groups: &mut [Group], hidden: &HashSet<String>) -> Vec<usize> {
+    let merge = tuning().merge;
     let mut root: Vec<usize> = (0..groups.len()).collect();
     let mut pairs = Vec::new();
     for i in 0..groups.len() {
@@ -1037,7 +1037,7 @@ fn merge_groups(groups: &mut [Group], hidden: &HashSet<String>) -> Vec<usize> {
                 continue;
             }
             let s = dot(&groups[i].mean, &groups[j].mean);
-            if s >= MERGE_SCORE {
+            if s >= merge {
                 pairs.push((s, i, j));
             }
         }
@@ -1056,7 +1056,7 @@ fn merge_groups(groups: &mut [Group], hidden: &HashSet<String>) -> Vec<usize> {
             || hidden.contains(&groups[b].uuid)
             // A group the user shaped (e.g. split off) is never merged back automatically.
             || groups[a].members.iter().chain(&groups[b].members).any(|m| m.locked)
-            || dot(&groups[a].mean, &groups[b].mean) < MERGE_SCORE
+            || dot(&groups[a].mean, &groups[b].mean) < merge
             || !groups[a].photos.is_disjoint(&groups[b].photos)
         {
             continue;
@@ -1143,6 +1143,7 @@ fn cluster_pending(
     version: &str,
 ) -> Result<()> {
     let state = app.state::<AppState>();
+    let tune = tuning();
     let (mut groups, candidates) = {
         let _guard = state.indexer.gate.lock().unwrap();
         (unnamed_groups(&state, version)?, unknowns(&state, version, true)?)
@@ -1176,7 +1177,7 @@ fn cluster_pending(
         let mut rest = Vec::with_capacity(waiting.len());
         for i in waiting {
             let face = &candidates[i];
-            if let Some((g, _)) = best_group(&face.vector, face.photo, &groups, &rejected, &face.uuid, (JOIN_SCORE, JOIN_MARGIN)) {
+            if let Some((g, _)) = best_group(&face.vector, face.photo, &groups, &rejected, &face.uuid, (tune.join, tune.join_margin)) {
                 groups[g].join(i, face, true);
                 chosen[i] = Some(groups[g].uuid.clone());
             } else {
@@ -1243,7 +1244,7 @@ fn cluster_pending(
     // Stage C: every face still without a group tries the merged groups once.
     for (i, face) in candidates.iter().enumerate() {
         if chosen[i].is_none() {
-            if let Some((g, _)) = best_group(&face.vector, face.photo, &live, &rejected, &face.uuid, (LEFTOVER_SCORE, LEFTOVER_MARGIN)) {
+            if let Some((g, _)) = best_group(&face.vector, face.photo, &live, &rejected, &face.uuid, (tune.leftover, tune.leftover_margin)) {
                 live[g].join(i, face, false);
                 chosen[i] = Some(live[g].uuid.clone());
             }
@@ -1403,6 +1404,59 @@ mod tests {
         // Best automatic match wins (2); the user's choice beats any score (4); ties keep the
         // older face (6); different people in one photo are untouched (8, 9).
         assert_eq!(kept, vec![2, 4, 6, 8, 9]);
+    }
+
+    fn unit(k: usize) -> Vec<f32> {
+        let mut v = vec![0f32; DIM];
+        v[k] = 1.;
+        v
+    }
+
+    fn detection(bbox: [f32; 4], k: usize) -> Detection {
+        Detection { bbox, score: 0.9, embedding: unit(k), frame_ms: None, frame_source: None, quality: None, blur: None, face_px: None }
+    }
+
+    /// A model update (or the hardware-faces switch) re-scans with a new embedding space. Faces
+    /// found again in the same place must keep their ids, so the user's confirmations still apply.
+    #[test]
+    fn faces_keep_their_identity_across_a_model_change() {
+        let dir = std::env::temp_dir().join(format!("still-commit-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut c = indexing::open_folder(&dir).unwrap();
+        c.execute("INSERT INTO photos(id,path) VALUES(1,'a.jpg')", []).unwrap();
+        for (id, bbox, source, uuid, k) in [
+            (1, "[10,10,60,70]", "user_confirmed", "aaaa", 0),
+            (2, "[200,20,250,80]", "automatic", "bbbb", 1),
+        ] {
+            c.execute(
+                "INSERT INTO faces(id,photo_id,bbox,portable_id,assignment_source,detection_score) VALUES(?1,1,?2,?3,?4,0.9)",
+                params![id, bbox, uuid, source],
+            )
+            .unwrap();
+            c.execute("INSERT INTO face_embeddings VALUES(?1,'old',?2,512,?3)", params![id, PREPROCESS, bytes(&unit(k))]).unwrap();
+        }
+        let job = Job { id: 1, path: dir.join("a.jpg"), revision: "r".into(), digest: None, subtype: "still".into(), key: None, duration: None, deep: false };
+        // The new model's vectors are unrelated to the old ones; its boxes move a little.
+        let result = DetectionResult {
+            unchanged: false,
+            digest: "0".repeat(64),
+            faces: vec![detection([12., 11., 61., 72.], 5), detection([198., 22., 251., 79.], 6), detection([400., 40., 450., 100.], 7)],
+        };
+        commit(&mut c, &job, result, "new", &[]).unwrap();
+        let rows: Vec<(i64, String, String, i64)> = c
+            .prepare("SELECT id,portable_id,assignment_source,retired FROM faces ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        assert_eq!(rows.len(), 3, "{rows:?}");
+        assert_eq!(rows[0], (1, "aaaa".into(), "user_confirmed".into(), 0));
+        assert_eq!(rows[1], (2, "bbbb".into(), "automatic".into(), 0));
+        assert_eq!((rows[2].2.as_str(), rows[2].3), ("unassigned", 0));
+        let new_vectors: i64 = c.query_row("SELECT COUNT(*) FROM face_embeddings WHERE model_version='new'", [], |r| r.get(0)).unwrap();
+        assert_eq!(new_vectors, 3);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
