@@ -41,15 +41,22 @@
 
 1. Download `Still_x.y.z_x64-setup.exe` from [Releases](https://github.com/A3In1/Still/releases/latest) and run it. It installs for your user only, with no admin rights. Requires Windows 10 or 11 (64-bit).
 2. The installer isn't code-signed yet, so SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
-3. Optional: iPhone photos (HEIC) and videos need Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store. Video thumbnails need [ffmpeg](https://ffmpeg.org/download.html) on your PATH for now.
+3. For iPhone photos (HEIC) and videos, install Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store. AVIF needs the **AV1 Video Extension** and camera RAW the **Raw Image Extension** (built into Windows 11). Still reads these through Windows' own image system, so whatever Windows can open, Still can.
+4. For videos, install [ffmpeg](https://ffmpeg.org/download.html) and make sure `ffmpeg` and `ffprobe` are on your PATH (for example `winget install Gyan.FFmpeg`). Still uses it for video thumbnails, lengths and Live Photo pairing.
 
 ### Linux
 
-Download the `.AppImage` (updates itself), `.deb` or `.rpm` from [Releases](https://github.com/A3In1/Still/releases/latest). Needs WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 38+). For video thumbnails, install `ffmpeg`; for video playback, the GStreamer plugins (`gstreamer1.0-plugins-good`, `-bad`, `-libav` on Ubuntu).
+Download the `.AppImage` (updates itself), `.deb` or `.rpm` from [Releases](https://github.com/A3In1/Still/releases/latest). Needs WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 38+). The `.deb` and `.rpm` recommend the rest; with the AppImage, install them yourself:
+
+- **Videos:** `ffmpeg` (thumbnails, lengths, Live Photo pairing) and the GStreamer plugins for playback (`gstreamer1.0-plugins-good`, `-bad`, `-libav` on Ubuntu).
+- **HEIC and AVIF:** `libheif1`, plus `libheif-plugin-libde265` on Ubuntu 24.04 and later.
+- **Camera RAW:** LibRaw (`libraw23` on Ubuntu 24.04, `libraw20` on 22.04).
+
+Still loads libheif and LibRaw when it starts, so it runs without them and just can't open those formats.
 
 ### What differs on Windows and Linux
 
-HEIC, RAW previews beyond the embedded thumbnail, Live Photo effects (loop, bounce, long exposure), the key-photo picker, camera and lens details in the info panel, and the "Use Apple hardware for face recognition" setting are macOS only for now. Everything else (timeline, folders, People, text search, look-alikes, edits, trash) works the same.
+Live Photo effects (loop, bounce, long exposure) and the "Use Apple hardware for face recognition" setting are macOS only, so Windows and Linux hide them. Faces run on the CPU there, which is slower on large libraries. JPEG XL opens on Windows with Microsoft's extension but not yet on Linux. The info panel shows camera details for photos; video details (codec, frame rate) are Mac only for now. Everything else (timeline, folders, People, text search, look-alikes, edits, trash, Live Photo playback and key photos) works the same.
 
 ### Updating
 

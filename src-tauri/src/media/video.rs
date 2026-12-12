@@ -27,6 +27,84 @@ pub fn frame(path: &Path, output: &Path, ms: i64, edge: u32) -> Result<()> {
     }
 }
 
+/// Duration, size, capture time, place and Live Photo id of a video, read with `ffprobe` (it ships
+/// with ffmpeg). Fills what AVFoundation gives on macOS; `None` when ffprobe is missing or fails.
+#[cfg(not(target_os = "macos"))]
+pub fn ffprobe(path: &Path) -> Option<super::metadata::Metadata> {
+    let mut command = std::process::Command::new("ffprobe");
+    command
+        .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-select_streams", "v:0"])
+        .arg(path)
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    }
+    let output = command.output().ok().filter(|o| o.status.success())?;
+    let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    Some(parse_ffprobe(&json))
+}
+
+#[cfg(not(target_os = "macos"))]
+fn parse_ffprobe(json: &serde_json::Value) -> super::metadata::Metadata {
+    let mut meta = super::metadata::Metadata::default();
+    let format = &json["format"];
+    let tags = &format["tags"];
+    let tag = |key: &str| tags[key].as_str().map(str::trim).filter(|v| !v.is_empty());
+    meta.anim_duration_ms = format["duration"]
+        .as_str()
+        .and_then(|d| d.parse::<f64>().ok())
+        .filter(|d| d.is_finite() && *d >= 0.0)
+        .map(|d| (d * 1000.0) as i64);
+    if let Some(stream) = json["streams"].as_array().and_then(|s| s.first()) {
+        let (width, height) = (stream["width"].as_u64(), stream["height"].as_u64());
+        let rotation = stream["side_data_list"]
+            .as_array()
+            .and_then(|list| list.iter().find_map(|d| d["rotation"].as_f64()))
+            .or_else(|| stream["tags"]["rotate"].as_str().and_then(|r| r.parse().ok()))
+            .unwrap_or(0.0);
+        let quarter = (rotation.round() as i64).rem_euclid(180) == 90;
+        let (width, height) = if quarter { (height, width) } else { (width, height) };
+        meta.width = width.and_then(|w| u32::try_from(w).ok());
+        meta.height = height.and_then(|h| u32::try_from(h).ok());
+    }
+    // Apple's creation date keeps the local offset; plain creation_time is UTC.
+    meta.taken_at = tag("com.apple.quicktime.creationdate")
+        .and_then(|d| chrono::DateTime::parse_from_str(d, "%Y-%m-%dT%H:%M:%S%z").ok())
+        .map(|d| d.timestamp())
+        .or_else(|| {
+            tag("creation_time")
+                .and_then(|d| chrono::DateTime::parse_from_rfc3339(d).ok())
+                .map(|d| d.timestamp())
+        });
+    meta.content_id = tag("com.apple.quicktime.content.identifier").map(str::to_owned);
+    if let Some((lat, lng)) = tag("com.apple.quicktime.location.ISO6709")
+        .or_else(|| tag("location"))
+        .and_then(iso6709)
+    {
+        meta.lat = Some(lat);
+        meta.lng = Some(lng);
+    }
+    meta
+}
+
+/// "+37.7749-122.4194+010.000/" → (37.7749, -122.4194).
+#[cfg(not(target_os = "macos"))]
+fn iso6709(value: &str) -> Option<(f64, f64)> {
+    let value = value.trim_end_matches('/');
+    let starts: Vec<usize> = value
+        .char_indices()
+        .filter(|(_, c)| *c == '+' || *c == '-')
+        .map(|(i, _)| i)
+        .collect();
+    let lat = value.get(*starts.first()?..*starts.get(1)?)?.parse::<f64>().ok()?;
+    let end = starts.get(2).copied().unwrap_or(value.len());
+    let lng = value.get(starts[1]..end)?.parse::<f64>().ok()?;
+    ((-90.0..=90.0).contains(&lat) && (-180.0..=180.0).contains(&lng)).then_some((lat, lng))
+}
+
 /// The frame at `ms`, scaled to fit `edge` (0 keeps the full size), through an `ffmpeg` found
 /// on PATH: Windows and Linux have no built-in decoder here yet. No console window on Windows.
 #[cfg(not(target_os = "macos"))]
@@ -380,4 +458,27 @@ pub fn animation_samples(path: &Path, duration: i64) -> Vec<i64> {
     #[cfg(not(target_os = "macos"))]
     let _ = path;
     (0..8).map(|i| (duration.max(1) - 1) * i / 7).collect()
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+mod ffprobe_tests {
+    #[test]
+    fn reads_live_photo_video_fields() {
+        let json = serde_json::json!({
+            "streams": [{"width": 1920, "height": 1080, "side_data_list": [{"rotation": -90}]}],
+            "format": {"duration": "2.850000", "tags": {
+                "com.apple.quicktime.creationdate": "2024-06-15T22:00:01+0530",
+                "creation_time": "2024-06-15T16:30:01.000000Z",
+                "com.apple.quicktime.content.identifier": "ABC-123",
+                "com.apple.quicktime.location.ISO6709": "+12.9716+077.5946+920.000/"
+            }}
+        });
+        let meta = super::parse_ffprobe(&json);
+        assert_eq!(meta.anim_duration_ms, Some(2850));
+        assert_eq!((meta.width, meta.height), (Some(1080), Some(1920)));
+        assert_eq!(meta.taken_at, Some(1718469001));
+        assert_eq!(meta.content_id.as_deref(), Some("ABC-123"));
+        assert_eq!((meta.lat, meta.lng), (Some(12.9716), Some(77.5946)));
+        assert_eq!(super::iso6709("-33.8688+151.2093/"), Some((-33.8688, 151.2093)));
+    }
 }

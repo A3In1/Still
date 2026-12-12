@@ -953,8 +953,6 @@ mod tests {
         }
         let a = root.join("a.jpg");
         scanner::update_metadata(a.to_str().unwrap(), Some("2024-06-15T22:00".into()), None, None, Some(" Beach day ".into())).unwrap();
-        // The info panel's details come from ImageIO; Windows and Linux read them in a later change.
-        #[cfg(target_os = "macos")]
         assert_eq!(crate::media::metadata::details(&a, false)["description"], "Beach day");
 
         let indexer = Indexer::new(base.join("data"), base.join("cache")).unwrap();

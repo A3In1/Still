@@ -4,6 +4,9 @@
   import { save } from '@tauri-apps/plugin-dialog';
   import { mediaSettings, loadMediaSettings } from '../../mediaSettings';
   import type { Photo } from '../../types';
+  import { isMac } from '../../platform';
+  // Loop, Bounce and Long Exposure are rendered with AVFoundation and Core Image, so only the Mac offers them.
+  const effects = isMac ? ['live', 'loop', 'bounce', 'long_exposure', 'off'] : ['live', 'off'];
   export let photo: Photo;
   export let still: string;
   export let onUpdated: (photo: Photo) => void;
@@ -84,7 +87,7 @@
     <button on:click={() => { muted = !muted; try { localStorage.setItem('liveMuted', muted ? '1' : '0'); } catch {} }}>{muted ? 'Unmute' : 'Mute'}</button>
     <button disabled={busy} on:click={keyPhoto}>Key photo</button>
     <select aria-label="Export Live Photo" disabled={busy} on:change={(e) => { exportAs(e.currentTarget.value); e.currentTarget.value = ''; }}><option value="">Export…</option><option value="still">Save still</option><option value="video">Save video</option><option value="gif">Save GIF</option></select>
-    {#if menu}<div class="menu">{#each ['live','loop','bounce','long_exposure','off'] as value}<button disabled={busy} on:click={() => effect(value)}>{value.replace('_',' ')}</button>{/each}</div>{/if}
+    {#if menu}<div class="menu">{#each effects as value}<button disabled={busy} on:click={() => effect(value)}>{value.replace('_',' ')}</button>{/each}</div>{/if}
   </div>
   {#if frames.length}<div class="strip" on:pointerdown|stopPropagation><button disabled={busy} on:click={() => chooseKey(null)}>Original</button>{#each frames as [ms,file]}<button disabled={busy} title={`${(ms/1000).toFixed(2)} seconds`} on:click={() => chooseKey(ms)}><img src={convertFileSrc(file)} alt={`Frame at ${ms} milliseconds`} /></button>{/each}<label>Time <input aria-label="Key photo time" type="range" min="0" max={Math.max(0,(photo.anim_duration_ms || 1)-1)} step="33" bind:value={selectedTime} on:input={() => { if (video) { video.pause(); video.currentTime = selectedTime/1000; shown = true; } }} /></label><button disabled={busy} on:click={() => chooseKey(selectedTime)}>Use frame</button><button on:click={() => { frames = []; stop(); }}>Cancel</button></div>{/if}
   {#if busy || error}<p class="status" role="status">{error || 'Preparing media…'}</p>{/if}

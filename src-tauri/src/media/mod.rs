@@ -4,5 +4,7 @@ pub mod decode;
 pub mod metadata;
 pub mod perf;
 pub mod protocol;
+#[cfg(not(target_os = "macos"))]
+pub mod system;
 pub mod video;
 pub mod warm;
