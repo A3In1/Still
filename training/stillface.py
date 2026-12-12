@@ -103,6 +103,7 @@ def resolve(path: str | None, kind: str = "file") -> str | None:
 
 # The app's models today (src-tauri/resources/models/manifest.json).
 BUFFALO_L = {
+    "version": "buffalo-l-35270d6cd67b6898-oriented-rgb-max2048-v1",
     "url": "https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip",
     "sha256": {
         "det_10g.onnx": "5838f7fe053675b1c7a08b633df49e7af5495cee0493c7dcf6697200b85b5b91",
