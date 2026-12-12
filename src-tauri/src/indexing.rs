@@ -959,7 +959,8 @@ mod tests {
         let conn = db::init_db(base.join("cache/catalog.db").to_str().unwrap()).unwrap();
         prepare_search(&conn).unwrap();
         let catalog = Mutex::new(Some(conn));
-        let root = std::fs::canonicalize(&root).unwrap();
+        // The catalog's own form: forward slashes and no `\\?\` prefix on Windows.
+        let root = crate::paths::canonicalize(&root).unwrap();
         let report = indexer.scan(&root, &catalog, |_| {});
         assert!(report.errors.is_empty(), "{:?}", report.errors);
 
@@ -984,7 +985,7 @@ mod tests {
         // A case-only rename keeps the row (favorites, faces), on case-sensitive and -insensitive volumes alike.
         let portable_id = |name: &str| -> Option<String> {
             catalog.lock().unwrap().as_ref().unwrap()
-                .query_row("SELECT portable_id FROM photos WHERE path=?1 AND available=1", [root.join(name).to_str().unwrap()], |r| r.get(0))
+                .query_row("SELECT portable_id FROM photos WHERE path=?1 AND available=1", [crate::paths::text(&root.join(name)).unwrap()], |r| r.get(0))
                 .optional()
                 .unwrap()
         };

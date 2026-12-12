@@ -16,7 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-latest, windows-latest, ubuntu-22.04]
+        runner: [macos-latest, windows-latest, ubuntu-24.04]
     name: check (${{ matrix.runner }})
     runs-on: ${{ matrix.runner }}
     steps:
