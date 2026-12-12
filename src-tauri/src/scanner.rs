@@ -132,8 +132,24 @@ pub fn thumbhash(image: &image::DynamicImage) -> String {
     base64::engine::general_purpose::STANDARD.encode(hash)
 }
 
-/// Generate a video thumbnail by using ffmpeg if available.
-/// Falls back to None if ffmpeg not installed.
+/// A PNG's EXIF DateTimeOriginal. Still writes a PNG's EXIF as a zTXt "Raw profile type exif"
+/// chunk (little_exif), which kamadak-exif does not read; on macOS ImageIO reads it instead.
+/// Without this, a date edited on Windows or Linux would not survive the next scan.
+#[cfg(not(target_os = "macos"))]
+fn png_exif_datetime(path: &std::path::Path) -> Option<String> {
+    if !path.extension()?.to_str()?.eq_ignore_ascii_case("png") {
+        return None;
+    }
+    let metadata = little_exif::metadata::Metadata::new_from_path(path).ok()?;
+    let date = metadata.get_tag_by_hex(0x9003, None).find_map(|tag| match tag {
+        ExifTag::DateTimeOriginal(value) => Some(value.clone()),
+        _ => None,
+    });
+    date
+}
+
+/// Generate a video thumbnail: AVFoundation on macOS, ffmpeg (when installed) elsewhere.
+/// None when no frame could be read.
 fn generate_video_thumb(path: &std::path::Path, thumb_dir: &std::path::Path) -> Option<Thumbnail> {
     let thumb_path = thumbnail_cache_path(path, thumb_dir)?;
     let temporary = crate::media::cache::temporary(&thumb_path);
@@ -144,63 +160,13 @@ fn generate_video_thumb(path: &std::path::Path, thumb_dir: &std::path::Path) -> 
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // Try ffmpeg to extract frame at 1 second (or 0.5s for short clips)
-        let status = std::process::Command::new("ffmpeg")
-            .args([
-                "-ss",
-                "00:00:01",
-                "-i",
-                &path.to_string_lossy(),
-                "-frames:v",
-                "1",
-                "-vf",
-                &format!("scale={THUMB_SIZE}:{THUMB_SIZE}:force_original_aspect_ratio=decrease"),
-                "-q:v",
-                "3",
-                "-y",
-                &temporary.to_string_lossy(),
-            ])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status()
-            .ok()?;
-
-        if status.success() && temporary.exists() {
-            finish_video_thumb(&temporary, &thumb_path)
-        } else {
-            // Try at 0 seconds for very short videos
-            let status2 = std::process::Command::new("ffmpeg")
-                .args([
-                    "-ss",
-                    "00:00:00",
-                    "-i",
-                    &path.to_string_lossy(),
-                    "-frames:v",
-                    "1",
-                    "-vf",
-                    &format!(
-                        "scale={THUMB_SIZE}:{THUMB_SIZE}:force_original_aspect_ratio=decrease"
-                    ),
-                    "-q:v",
-                    "3",
-                    "-y",
-                    &temporary.to_string_lossy(),
-                ])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status()
-                .ok()?;
-
-            if status2.success() && temporary.exists() {
-                finish_video_thumb(&temporary, &thumb_path)
-            } else {
-                None
-            }
-        }
+        // One second in skips black lead-in frames; very short clips fall back to the first frame.
+        let frame = |ms| crate::media::video::ffmpeg_frame(path, &temporary, ms, THUMB_SIZE);
+        frame(1000).or_else(|_| frame(0)).ok()?;
+        finish_video_thumb(&temporary, &thumb_path)
     }
 }
 
-/// Video frames arrive as a temporary JPEG; re-encode them into the grid's WebP format.
 fn finish_video_thumb(frame: &std::path::Path, thumb_path: &std::path::Path) -> Option<Thumbnail> {
     let decoded = image::open(frame).ok();
     let _ = std::fs::remove_file(frame);
@@ -404,8 +370,12 @@ pub fn parse_single_file(
         }
 
         if !exif_date {
-            if let Some(Ok(parsed)) = rich.exif_datetime.as_deref().map(|s| {
-                chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y:%m:%d %H:%M:%S")
+            #[cfg(target_os = "macos")]
+            let exif_datetime = rich.exif_datetime.clone();
+            #[cfg(not(target_os = "macos"))]
+            let exif_datetime = rich.exif_datetime.clone().or_else(|| png_exif_datetime(path));
+            if let Some(Ok(parsed)) = exif_datetime.as_deref().map(|s| {
+                chrono::NaiveDateTime::parse_from_str(s.trim().trim_end_matches('\0'), "%Y:%m:%d %H:%M:%S")
             }) {
                 taken_at = local_timestamp(parsed);
             }

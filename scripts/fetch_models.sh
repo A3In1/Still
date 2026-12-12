@@ -31,7 +31,22 @@ if [ ${#missing[@]} -gt 0 ]; then
   echo "Downloading buffalo_l face models (~280 MB, first setup only)…"
   zip="$(mktemp -d)/buffalo_l.zip"
   curl -fL --retry 3 -o "$zip" https://github.com/deepinsight/insightface/releases/download/v0.7/buffalo_l.zip
-  unzip -o -j "$zip" "${missing[@]/#/*}" -d . >/dev/null
+  if command -v unzip >/dev/null; then
+    unzip -o -j "$zip" "${missing[@]/#/*}" -d . >/dev/null
+  else
+    # Git Bash on Windows may lack unzip; Python's zipfile does the same job (flattened paths).
+    py=$(command -v python3 || command -v python) || { echo "Need unzip or Python to unpack $zip" >&2; exit 1; }
+    "$py" - "$zip" "${missing[@]}" <<'PY'
+import os, sys, zipfile
+archive, wanted = sys.argv[1], set(sys.argv[2:])
+with zipfile.ZipFile(archive) as z:
+    for name in z.namelist():
+        base = os.path.basename(name)
+        if base in wanted:
+            with z.open(name) as src, open(base, "wb") as dst:
+                dst.write(src.read())
+PY
+  fi
   rm -rf "$(dirname "$zip")"
 fi
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { baseName, parentName } from '$lib/platform';
   import { onMount } from 'svelte';
   import { invoke } from '@tauri-apps/api/core';
   import { listen } from '@tauri-apps/api/event';
@@ -64,8 +65,8 @@
     catch (e) { showToast({ text: String(e) }); }
   }
 
-  const name = (p: Photo) => p.path.split('/').pop();
-  const folder = (p: Photo) => p.path.split('/').slice(-2, -1)[0] ?? '';
+  const name = (p: Photo) => baseName(p.path);
+  const folder = (p: Photo) => parentName(p.path);
 
   onMount(() => {
     let disposed = false;

@@ -48,10 +48,99 @@ pub fn details(path: &Path, video: bool) -> serde_json::Value {
         }
     }
     #[cfg(not(target_os = "macos"))]
+    if !video {
+        return exif_details(path);
+    }
     let _ = (path, video);
     serde_json::json!({})
 }
-/// (available, total) bytes of the volume holding `path`; macOS only.
+
+/// The photo half of `details` off macOS, read with kamadak-exif under the same keys ImageIO
+/// fills on the Mac. Video details stay empty there for now.
+#[cfg(not(target_os = "macos"))]
+fn exif_details(path: &Path) -> serde_json::Value {
+    use exif::{In, Tag, Value};
+    let mut out = serde_json::Map::new();
+    let Some(exif) = std::fs::File::open(path).ok().and_then(|file| {
+        exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)).ok()
+    }) else {
+        return serde_json::Value::Object(out);
+    };
+    let field = |tag: Tag| exif.get_field(tag, In::PRIMARY).map(|f| &f.value);
+    let text = |tag: Tag| match field(tag)? {
+        Value::Ascii(parts) => {
+            let joined = parts
+                .iter()
+                .map(|part| String::from_utf8_lossy(part).into_owned())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let trimmed = joined.trim_matches(|c: char| c == '\0' || c.is_whitespace()).to_owned();
+            (!trimmed.is_empty()).then_some(trimmed)
+        }
+        _ => None,
+    };
+    let number = |tag: Tag| -> Option<f64> {
+        let value = match field(tag)? {
+            Value::Rational(v) => v.first().map(|r| r.to_f64()),
+            Value::SRational(v) => v.first().map(|r| r.to_f64()),
+            Value::Short(v) => v.first().map(|n| *n as f64),
+            Value::Long(v) => v.first().map(|n| *n as f64),
+            Value::Byte(v) => v.first().map(|n| *n as f64),
+            Value::SShort(v) => v.first().map(|n| *n as f64),
+            Value::SLong(v) => v.first().map(|n| *n as f64),
+            Value::Float(v) => v.first().map(|n| *n as f64),
+            Value::Double(v) => v.first().copied(),
+            _ => None,
+        }?;
+        value.is_finite().then_some(value)
+    };
+    for (key, tag) in [
+        ("make", Tag::Make),
+        ("model", Tag::Model),
+        ("software", Tag::Software),
+        ("artist", Tag::Artist),
+        ("copyright", Tag::Copyright),
+        ("description", Tag::ImageDescription),
+        ("lens_make", Tag::LensMake),
+        ("lens_model", Tag::LensModel),
+        ("serial", Tag::BodySerialNumber),
+    ] {
+        if let Some(value) = text(tag) {
+            out.insert(key.into(), value.into());
+        }
+    }
+    if let Some(value) = text(Tag::OffsetTimeOriginal).or_else(|| text(Tag::OffsetTime)) {
+        out.insert("offset_time".into(), value.into());
+    }
+    for (key, tag) in [
+        ("f_number", Tag::FNumber),
+        ("exposure_time", Tag::ExposureTime),
+        ("iso", Tag::PhotographicSensitivity),
+        ("focal_length", Tag::FocalLength),
+        ("focal_length_35mm", Tag::FocalLengthIn35mmFilm),
+        ("exposure_bias", Tag::ExposureBiasValue),
+        ("flash", Tag::Flash),
+        ("white_balance", Tag::WhiteBalance),
+        ("metering_mode", Tag::MeteringMode),
+        ("exposure_program", Tag::ExposureProgram),
+        ("scene_type", Tag::SceneCaptureType),
+        ("digital_zoom", Tag::DigitalZoomRatio),
+        ("subject_distance", Tag::SubjectDistance),
+        ("direction", Tag::GPSImgDirection),
+    ] {
+        if let Some(value) = number(tag) {
+            out.insert(key.into(), value.into());
+        }
+    }
+    if let Some(mut altitude) = number(Tag::GPSAltitude) {
+        if number(Tag::GPSAltitudeRef) == Some(1.0) {
+            altitude = -altitude;
+        }
+        out.insert("altitude".into(), altitude.into());
+    }
+    serde_json::Value::Object(out)
+}
+/// (available, total) bytes of the volume holding `path`.
 pub fn volume(path: &Path) -> Option<(u64, u64)> {
     #[cfg(target_os = "macos")]
     {
@@ -60,10 +149,34 @@ pub fn volume(path: &Path) -> Option<(u64, u64)> {
         if unsafe { gphotos_volume(path.as_ptr(), &mut available, &mut total) } == 1 {
             return Some((available.max(0) as u64, total.max(0) as u64));
         }
+        None
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = path;
-    None
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut available, mut total) = (0u64, 0u64);
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, std::ptr::null_mut())
+        };
+        (ok != 0).then_some((available, total))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
+            return None;
+        }
+        let block = stats.f_frsize as u64;
+        Some((stats.f_bavail as u64 * block, stats.f_blocks as u64 * block))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
 }
 pub fn probe(path: &Path, video: bool) -> Metadata {
     let mut meta = Metadata::default();
@@ -77,6 +190,10 @@ pub fn probe(path: &Path, video: bool) -> Metadata {
                 gphotos_free(ptr);
             }
         }
+    }
+    #[cfg(not(target_os = "macos"))]
+    if video {
+        meta = super::video::ffprobe(path).unwrap_or_default();
     }
     meta.media_subtype = if video {
         "video"

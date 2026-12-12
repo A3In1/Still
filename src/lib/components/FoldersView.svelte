@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { baseName, revealLabel } from '$lib/platform';
   // Folders: browse the library the way it sits on disk. Subfolders show as cards (newest first);
   // below them, every photo in this folder and its subfolders, in the shared grid.
   import { invoke } from '@tauri-apps/api/core';
@@ -23,7 +24,7 @@
   $: crumbs = root && current
     ? [root.path, ...current.slice(root.path.length).split('/').filter(Boolean).map((_, i, parts) => root!.path + '/' + parts.slice(0, i + 1).join('/'))]
     : [];
-  const nameOf = (p: string) => p.split('/').pop() || p;
+  const nameOf = baseName;
 
   async function loadRoots() {
     try {
@@ -86,7 +87,7 @@
               <h1>{nameOf(current ?? '')}</h1>
               <p class="subtitle">{more ? 'More than ' : ''}{formatCount(count, 'item')}{children.length ? ` · ${formatCount(children.length, 'folder')}` : ''}</p>
             </div>
-            <button class="btn" on:click={() => current && revealItemInDir(current)}>Show in Finder</button>
+            <button class="btn" on:click={() => current && revealItemInDir(current)}>{revealLabel}</button>
           </div>
           {#if error}<p class="error" role="alert">{error}</p>{/if}
           {#if children.length}
