@@ -51,6 +51,7 @@ pub fn open_folder(dir: &Path) -> Result<Connection> {
         return Err("Refusing a symlinked .data directory".into());
     }
     std::fs::create_dir_all(&data).map_err(err)?;
+    crate::paths::hide(&data);
     let path = data.join("library.db");
     if path.is_symlink() {
         return Err("Refusing a symlinked folder database".into());
@@ -264,9 +265,27 @@ pub fn stat(path: &Path) -> Result<(String, i64, String)> {
         use std::os::unix::fs::MetadataExt;
         format!("{}:{}", m.dev(), m.ino())
     };
-    #[cfg(not(unix))]
+    #[cfg(windows)]
+    let key = windows_file_key(path).unwrap_or_default();
+    #[cfg(not(any(unix, windows)))]
     let key = String::new();
     Ok((t.as_nanos().to_string(), m.len() as i64, key))
+}
+
+/// NTFS/ReFS volume serial number and file index: Windows' equivalent of `dev:ino`, so a
+/// renamed photo keeps its row (faces, edits) instead of being indexed again.
+#[cfg(windows)]
+fn windows_file_key(path: &Path) -> Option<String> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION};
+    let file = std::fs::File::open(path).ok()?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle() as _, &mut info) } == 0 {
+        return None;
+    }
+    let index = (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow);
+    // Zero means the file system reports no index; it would match every file.
+    (index != 0).then(|| format!("{}:{index}", info.dwVolumeSerialNumber))
 }
 
 impl Indexer {
@@ -319,7 +338,7 @@ impl Indexer {
             .map_err(err)
     }
     pub fn register(&self, path: &str) -> Result<PathBuf> {
-        let p = std::fs::canonicalize(path).map_err(err)?;
+        let p = crate::paths::canonicalize(path).map_err(err)?;
         if p.starts_with(&self.cache_dir)
             || p.starts_with(&self.data_dir)
             || !p.is_dir()
@@ -330,7 +349,7 @@ impl Indexer {
         self.settings()?
             .execute(
                 "INSERT OR IGNORE INTO roots VALUES(?1)",
-                [p.to_str().ok_or("Non-UTF8 folder")?],
+                [crate::paths::text(&p)?],
             )
             .map_err(err)?;
         Ok(p)
@@ -340,7 +359,7 @@ impl Indexer {
         let local = open_folder(dir)?;
         self.apply_pending(&local, dir)?;
         drop(local);
-        let folder = dir.to_str().ok_or("Non-UTF8 folder")?;
+        let folder = &crate::paths::text(dir)?;
         prepare_search(catalog)?;
         catalog
             .execute(
@@ -652,7 +671,7 @@ impl Indexer {
                         continue;
                     }
                 };
-                if entry.file_name() == ".data" {
+                if crate::paths::skipped(&entry.file_name()) {
                     continue;
                 }
                 let ft = match entry.file_type() {
@@ -832,7 +851,7 @@ impl Indexer {
                 "SELECT face_uuid,person_uuid,name,rejected FROM pending_faces WHERE folder=?1",
             )
             .map_err(err)?
-            .query_map([dir.to_str().unwrap()], |r| {
+            .query_map([crate::paths::text(dir)?], |r| {
                 Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
             })
             .map_err(err)?
@@ -934,6 +953,8 @@ mod tests {
         }
         let a = root.join("a.jpg");
         scanner::update_metadata(a.to_str().unwrap(), Some("2024-06-15T22:00".into()), None, None, Some(" Beach day ".into())).unwrap();
+        // The info panel's details come from ImageIO; Windows and Linux read them in a later change.
+        #[cfg(target_os = "macos")]
         assert_eq!(crate::media::metadata::details(&a, false)["description"], "Beach day");
 
         let indexer = Indexer::new(base.join("data"), base.join("cache")).unwrap();

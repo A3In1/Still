@@ -51,7 +51,7 @@ pub fn details(path: &Path, video: bool) -> serde_json::Value {
     let _ = (path, video);
     serde_json::json!({})
 }
-/// (available, total) bytes of the volume holding `path`; macOS only.
+/// (available, total) bytes of the volume holding `path`.
 pub fn volume(path: &Path) -> Option<(u64, u64)> {
     #[cfg(target_os = "macos")]
     {
@@ -60,10 +60,34 @@ pub fn volume(path: &Path) -> Option<(u64, u64)> {
         if unsafe { gphotos_volume(path.as_ptr(), &mut available, &mut total) } == 1 {
             return Some((available.max(0) as u64, total.max(0) as u64));
         }
+        None
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = path;
-    None
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let wide: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+        let (mut available, mut total) = (0u64, 0u64);
+        let ok = unsafe {
+            windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(wide.as_ptr(), &mut available, &mut total, std::ptr::null_mut())
+        };
+        (ok != 0).then_some((available, total))
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+        let mut stats: libc::statvfs = unsafe { std::mem::zeroed() };
+        if unsafe { libc::statvfs(path.as_ptr(), &mut stats) } != 0 {
+            return None;
+        }
+        let block = stats.f_frsize as u64;
+        Some((stats.f_bavail as u64 * block, stats.f_blocks as u64 * block))
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = path;
+        None
+    }
 }
 pub fn probe(path: &Path, video: bool) -> Metadata {
     let mut meta = Metadata::default();

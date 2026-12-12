@@ -45,9 +45,22 @@ xxhash-rust = { version = "0.8", features = ["xxh3"] }
 webp = "0.3.1"
 tauri-plugin-updater = "2"
 # ONNX Runtime for the on-device models (ml/); prebuilt binaries are fetched at build time.
-ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31", "coreml"] }
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31"] }
 hdbscan-rs = "0.6.1"
 ndarray = "0.16"
+# Strips Windows' `\\?\` prefix from canonical paths; a no-op elsewhere.
+dunce = "1.0.5"
+
+# CoreML (Apple's Neural Engine and GPU) exists only on macOS.
+[target.'cfg(target_os = "macos")'.dependencies]
+ort = { version = "=2.0.0-rc.15", default-features = false, features = ["coreml"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+# Disk space, file identity, background thread priority and the hidden `.data` folder.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading"] }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

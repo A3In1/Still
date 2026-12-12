@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { baseName, modKey } from '$lib/platform';
   // Compare 2–4 photos side by side. Zoom and pan are shared, so the same spot is shown in every
   // photo (pinch or ⌘-scroll to zoom, drag or scroll to pan, double-click for 1:1-ish).
   import { onMount } from 'svelte';
@@ -70,7 +71,7 @@
     shown = shown.filter((p) => !ids.includes(p.id));
     if (shown.length < 2) onClose();
   }
-  const name = (p: Photo) => p.path.split('/').pop();
+  const name = (p: Photo) => baseName(p.path);
 </script>
 
 <svelte:window on:keydown={(e) => {
@@ -84,7 +85,7 @@
       <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M18 6 6 18M6 6l12 12" /></svg>
     </button>
     <span class="title">Compare {shown.length} photos</span>
-    <span class="hint">Pinch or ⌘-scroll to zoom all · drag to pan · double-click to zoom in</span>
+    <span class="hint">Pinch or {modKey}-scroll to zoom all · drag to pan · double-click to zoom in</span>
     {#if z > 1}<button class="text" on:click={() => zoomTo(1)}>Fit (0)</button>{/if}
   </div>
 

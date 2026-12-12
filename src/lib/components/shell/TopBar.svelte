@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { modKey } from '$lib/platform';
   import { importState } from './library';
 
   /** Active photo search, shown in the field. */
@@ -10,7 +11,6 @@
   export let onImport: () => void;
   export let onSettings: () => void;
 
-  const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
 </script>
 
 <header class="top-bar">
@@ -25,7 +25,7 @@
   <button class="search" on:click={onOpenSearch} aria-label="Search your photos" aria-keyshortcuts="Meta+K">
     <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7" /><line x1="20" y1="20" x2="16" y2="16" /></svg>
     <span class="text" class:filled={!!query}>{query || 'Search your photos'}</span>
-    <kbd>{isMac ? '⌘' : 'Ctrl'} K</kbd>
+    <kbd>{modKey} K</kbd>
   </button>
 
   <div class="actions">

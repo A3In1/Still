@@ -11,6 +11,7 @@ pub mod edit;
 pub mod indexing;
 pub mod media;
 pub mod ml;
+pub mod paths;
 pub mod people;
 pub mod quality;
 pub mod scanner;
@@ -130,7 +131,7 @@ pub(crate) fn reconcile(app: &tauri::AppHandle, path: &std::path::Path) -> index
 #[tauri::command]
 async fn start_scan(path: String, app: tauri::AppHandle) -> Result<indexing::ScanReport, String> {
     let root = app.state::<AppState>().indexer.register(&path)?;
-    start_watcher(root.to_string_lossy().into_owned(), app.clone())?;
+    start_watcher(paths::text(&root)?, app.clone())?;
     tauri::async_runtime::spawn_blocking(move || reconcile(&app, &root))
         .await
         .map_err(|e| e.to_string())
@@ -146,7 +147,7 @@ fn start_watcher(path: String, app: tauri::AppHandle) -> Result<(), String> {
     app.asset_protocol_scope()
         .allow_directory(&root, true)
         .map_err(|e| e.to_string())?;
-    let key = root.to_string_lossy().to_string();
+    let key = paths::lossy(&root);
     let mut watchers = state.watchers.lock().unwrap();
     if watchers.contains_key(&key) {
         return Ok(());
@@ -875,7 +876,7 @@ async fn get_face_thumbnail(
 
 /// Rejects paths outside every library root, so the webview cannot rewrite or rename arbitrary files.
 fn in_library(state: &AppState, path: &str) -> Result<(), String> {
-    let p = std::fs::canonicalize(path).map_err(|e| e.to_string())?;
+    let p = paths::canonicalize(path).map_err(|e| e.to_string())?;
     if state.indexer.roots()?.iter().any(|root| p.starts_with(root)) {
         Ok(())
     } else {
@@ -1008,7 +1009,7 @@ async fn rename_image(
         if let Some(c) = state.db_conn.lock().unwrap().as_mut() {
             state.indexer.project(c, dir)?;
         }
-        Ok(new_path.to_string_lossy().into_owned())
+        paths::text(&new_path)
     })
     .await
     .map_err(|e| e.to_string())?

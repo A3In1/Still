@@ -248,6 +248,11 @@ pub(crate) fn replace_atomically(target: &Path, bytes: &[u8], mtime_from: Option
     if std::fs::metadata(target).is_ok_and(|m| std::os::macos::fs::MetadataExt::st_flags(&m) & 0x2_0002 != 0) {
         return Err("File is locked in Finder".into());
     }
+    // A read-only file's copy would be read-only too, and Windows refuses to replace it.
+    #[cfg(windows)]
+    if std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly()) {
+        return Err("File is read-only".into());
+    }
     let result = (|| -> Result<()> {
         // Start from a copy (APFS clone or fcopyfile) so the original's permissions and extended
         // attributes (Finder tags, comments, com.apple.*) survive; truncating keeps both.
@@ -568,6 +573,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Finder tags, comments and the Finder lock are macOS features (`xattr`, `chflags`).
+    #[cfg(target_os = "macos")]
     #[test]
     fn replace_keeps_mode_and_xattrs() {
         use std::os::unix::fs::PermissionsExt;

@@ -9,8 +9,10 @@ pub struct Pool {
 }
 pub struct Permit<'a>(&'a Pool);
 
-/// Puts the calling thread in macOS's "utility" QoS class: it prefers efficiency cores and
-/// yields to anything the user is doing, so long background passes stay cool.
+/// Lowers the calling thread's priority so long background passes (faces, OCR, previews) yield
+/// to anything the user is doing and stay cool. macOS: the "utility" QoS class, which prefers
+/// efficiency cores. Windows: background mode, which also lowers disk and memory priority.
+/// Linux: a nice value of 10 for this thread only.
 pub fn low_priority_thread() {
     #[cfg(target_os = "macos")]
     unsafe {
@@ -19,6 +21,16 @@ pub fn low_priority_thread() {
         }
         const QOS_CLASS_UTILITY: u32 = 0x11;
         pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    }
+    #[cfg(windows)]
+    unsafe {
+        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
+        SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN as i32);
+    }
+    #[cfg(target_os = "linux")]
+    unsafe {
+        // On Linux, PRIO_PROCESS with a thread id sets that thread's nice value.
+        libc::setpriority(libc::PRIO_PROCESS, libc::gettid() as libc::id_t, 10);
     }
 }
 impl Default for Pool {

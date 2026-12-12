@@ -23,8 +23,39 @@ pub fn frame(path: &Path, output: &Path, ms: i64, edge: u32) -> Result<()> {
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (path, output, ms, edge);
-        Err("Video decoder is unavailable on this platform".into())
+        ffmpeg_frame(path, output, ms, edge)
+    }
+}
+
+/// The frame at `ms`, scaled to fit `edge` (0 keeps the full size), through an `ffmpeg` found
+/// on PATH: Windows and Linux have no built-in decoder here yet. No console window on Windows.
+#[cfg(not(target_os = "macos"))]
+pub fn ffmpeg_frame(path: &Path, output: &Path, ms: i64, edge: u32) -> Result<()> {
+    let mut command = std::process::Command::new("ffmpeg");
+    command
+        .args(["-v", "error", "-ss", &format!("{:.3}", ms.max(0) as f64 / 1000.0), "-i"])
+        .arg(path)
+        .args(["-frames:v", "1"]);
+    if edge > 0 {
+        command.args(["-vf", &format!("scale={edge}:{edge}:force_original_aspect_ratio=decrease")]);
+    }
+    // The temporary name ends in .pending.jpg; ffmpeg picks the image encoder from it.
+    command
+        .args(["-q:v", "3", "-y"])
+        .arg(output)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    match command.status() {
+        Ok(status) if status.success() && output.is_file() => Ok(()),
+        Ok(_) => Err("Could not read a frame from this video".into()),
+        Err(_) => Err("Video frames need ffmpeg, which is not installed".into()),
     }
 }
 fn render(path: &Path, output: &Path, effect: &str, edge: u32, animated: bool) -> Result<()> {
@@ -346,5 +377,7 @@ pub fn animation_samples(path: &Path, duration: i64) -> Vec<i64> {
             }
         }
     }
+    #[cfg(not(target_os = "macos"))]
+    let _ = path;
     (0..8).map(|i| (duration.max(1) - 1) * i / 7).collect()
 }

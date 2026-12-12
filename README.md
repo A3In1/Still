@@ -5,7 +5,7 @@
 <h1 align="center">Still</h1>
 
 <p align="center">
-  A private, local photo library for macOS. Your photos stay in your folders and never leave your Mac.<br>
+  A private, local photo library for macOS, Windows and Linux. Your photos stay in your folders and never leave your computer.<br>
   <a href="https://a3in1.github.io/Still/"><b>Download</b></a> ·
   <a href="https://github.com/A3In1/Still/releases">Releases</a>
 </p>
@@ -15,11 +15,11 @@
 ## Features
 
 - **Your folders, no import.** Point Still at any folder (or several). It reads photos where they are and keeps watching for new, changed or deleted files.
-- **Timeline.** Every photo and video arranged by the date it was taken, with All / Months / Years zoom levels, a date scrubber and a "By year" sidebar. `⌘+` / `⌘−` change the grid size.
+- **Timeline.** Every photo and video arranged by the date it was taken, with All / Months / Years zoom levels, a date scrubber and a "By year" sidebar. `⌘+` / `⌘−` (`Ctrl+` / `Ctrl−` on Windows and Linux) change the grid size.
 - **People.** On-device face detection and grouping. Name a person once and Still recognises them in new photos; **Review faces** lets you confirm, reject or reassign uncertain matches, and you can merge duplicate people.
 - **Rich media.** HEIC, Live Photos (they play on hover), GIF/animated images, long exposures and videos.
 - **Details and places.** An info panel shows the camera, date, size, dimensions and location on a map. You can edit the name, date, location and description.
-- **Search.** `⌘K` or `/` opens the command palette to find photos and people fast.
+- **Search.** `⌘K` (`Ctrl+K`) or `/` opens the command palette to find photos and people fast.
 - **Private by design.** No account, no cloud, no telemetry. Indexes live next to your photos (`.data/` in each folder) and in the app's own data folder. Face models run locally. Network use is limited to update checks, the Inter font from Google Fonts, and, when you edit a photo's location, the OpenStreetMap map and place search.
 - **Light and dark themes**, and automatic updates.
 
@@ -27,17 +27,33 @@
 
 ## Install
 
+### macOS
+
 1. Download the latest `.dmg` from the [website](https://a3in1.github.io/Still/) or [Releases](https://github.com/A3In1/Still/releases/latest).
-   Requires **macOS 11+ on Apple Silicon** (M1 or newer). Intel, Windows and Linux builds are planned.
+   Requires **macOS 11+**, on Apple Silicon or Intel.
 2. Open the DMG and drag **Still** into **Applications**.
 3. The first time you open it, macOS may say it can't verify the developer, because the app isn't notarized yet. Go to **System Settings → Privacy & Security** and click **Open Anyway**. Or run:
    ```sh
    xattr -dr com.apple.quarantine /Applications/Still.app
    ```
 
+### Windows
+
+1. Download `Still_x.y.z_x64-setup.exe` from [Releases](https://github.com/A3In1/Still/releases/latest) and run it. It installs for your user only, with no admin rights. Requires Windows 10 or 11 (64-bit).
+2. The installer isn't code-signed yet, so SmartScreen may say "Windows protected your PC". Click **More info → Run anyway**.
+3. Optional: iPhone photos (HEIC) and videos need Microsoft's **HEIF Image Extensions** and **HEVC Video Extensions** from the Microsoft Store. Video thumbnails need [ffmpeg](https://ffmpeg.org/download.html) on your PATH for now.
+
+### Linux
+
+Download the `.AppImage` (updates itself), `.deb` or `.rpm` from [Releases](https://github.com/A3In1/Still/releases/latest). Needs WebKitGTK 4.1 (Ubuntu 22.04+, Debian 12+, Fedora 38+). For video thumbnails, install `ffmpeg`; for video playback, the GStreamer plugins (`gstreamer1.0-plugins-good`, `-bad`, `-libav` on Ubuntu).
+
+### What differs on Windows and Linux
+
+HEIC, RAW previews beyond the embedded thumbnail, Live Photo effects (loop, bounce, long exposure), the key-photo picker, camera and lens details in the info panel, and the "Use Apple hardware for face recognition" setting are macOS only for now. Everything else (timeline, folders, People, text search, look-alikes, edits, trash) works the same.
+
 ### Updating
 
-Still checks for updates every time it launches. You can also use **Still → Check for Updates…** in the menu bar. When a new version has been downloaded, the item changes to **Restart to Update**. Click it and Still relaunches on the new version.
+Still checks for updates every time it launches. You can also use **Still → Check for Updates…** in the menu bar (**Help → Check for Updates…** on Windows and Linux). When a new version has been downloaded, the item changes to **Restart to Update**. Click it and Still relaunches on the new version.
 
 ## How to use
 
@@ -51,7 +67,7 @@ Still never moves or deletes your originals unless you explicitly delete a photo
 
 ## Build from source
 
-Requirements: Node.js, Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). No Python is needed.
+Requirements: Node.js, Rust and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your system (on Linux: `libwebkit2gtk-4.1-dev` and friends; on Windows: the MSVC build tools). No Python is needed. On Windows, run the npm scripts from Git Bash, because `fetch:models` is a bash script.
 
 ```sh
 npm install
