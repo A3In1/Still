@@ -86,7 +86,11 @@ pub fn ensure(app: &tauri::AppHandle, bundle: &Path, m: &Manifest, progress: &dy
 
 fn download(url: &str, dest: &Path, sha: &str, expected: Option<u64>, progress: &dyn Fn(u64, Option<u64>)) -> Result<()> {
     // native-tls: the TLS stack ONNX Runtime's build download already uses (no second one).
-    let tls = ureq::tls::TlsConfig::builder().provider(ureq::tls::TlsProvider::NativeTls).build();
+    // The OS trust store, so a download works behind a company proxy too.
+    let tls = ureq::tls::TlsConfig::builder()
+        .provider(ureq::tls::TlsProvider::NativeTls)
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
     let agent = ureq::Agent::new_with_config(ureq::Agent::config_builder().tls_config(tls).build());
     let response = agent.get(url).call().map_err(|e| match e {
         ureq::Error::StatusCode(code) => format!("Face model download failed (HTTP {code})"),
