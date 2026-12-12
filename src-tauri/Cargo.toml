@@ -47,6 +47,10 @@ tauri-plugin-updater = "2"
 # ONNX Runtime for the on-device models (ml/); prebuilt binaries are fetched at build time.
 ort = { version = "=2.0.0-rc.15", default-features = false, features = ["std", "download-binaries", "tls-native", "copy-dylibs", "api-31", "coreml"] }
 hdbscan-rs = "0.6.1"
+# Face models a manifest leaves out of the bundle (ml/fetch.rs). Same ureq and TLS stack ort's
+# build already pulls in, and the sha2 already in the tree.
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
+sha2 = "0.10"
 ndarray = "0.16"
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
