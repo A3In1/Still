@@ -2,6 +2,8 @@ name: CI
 
 # Checks every pull request on all three systems: the frontend type check, and the Rust backend's
 # build and unit tests. Model weights are not needed (the tests that use them are #[ignore]).
+# The frontend unit tests (`npm test`: Vitest plus the privacy checks in tests/) touch no OS APIs
+# and hash files byte for byte, so they run on Linux only, where checkout keeps LF line endings.
 on:
   pull_request:
   push:
@@ -42,6 +44,10 @@ jobs:
       - run: npm ci
 
       - run: npm run check
+
+      - name: Frontend tests
+        if: runner.os == 'Linux'
+        run: npm test
 
       - name: Rust tests
         working-directory: src-tauri

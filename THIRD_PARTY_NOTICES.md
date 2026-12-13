@@ -2,6 +2,15 @@
 
 Still's own source code is not yet under an open-source license (all rights reserved). The components below keep their own licenses.
 
+## Fonts
+
+Both fonts are bundled, so neither the app nor the website fetches fonts from another server.
+
+| Font | Where | Version | License | Link |
+|---|---|---|---|---|
+| Inter (variable, via `@fontsource-variable/inter`) | the app, the fallback face on Windows and Linux | 5.3.2 | SIL Open Font License 1.1 | https://github.com/rsms/inter/blob/master/LICENSE.txt |
+| Nunito (variable, Latin and Latin Extended subsets, via `@fontsource-variable/nunito`) | the website (`site/fonts/`, license in `site/fonts/OFL-Nunito.txt`) | 5.3.1 | SIL Open Font License 1.1 | https://github.com/googlefonts/nunito/blob/main/OFL.txt |
+
 ## On-device model runtime
 
 Models run inside the app through ONNX Runtime (no Python, no subprocess).

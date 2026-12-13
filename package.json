@@ -12,9 +12,11 @@
     "check:watch": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json --watch",
     "tauri": "tauri",
     "fetch:models": "bash scripts/fetch_models.sh",
-    "build:desktop": "npm run fetch:models && tauri build"
+    "build:desktop": "npm run fetch:models && tauri build",
+    "test": "vitest run && node --test tests/"
   },
   "dependencies": {
+    "@fontsource-variable/inter": "^5.3.2",
     "@photo-sphere-viewer/core": "^5.15.1",
     "@tauri-apps/api": "^2",
     "@tauri-apps/plugin-dialog": "^2.8.0",
@@ -31,6 +33,7 @@
     "svelte": "^5.56.3",
     "svelte-check": "^4.6.0",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
   }
 }
