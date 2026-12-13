@@ -1457,7 +1457,9 @@ mod tests {
         assert_eq!((rows[2].2.as_str(), rows[2].3), ("unassigned", 0));
         let new_vectors: i64 = c.query_row("SELECT COUNT(*) FROM face_embeddings WHERE model_version='new'", [], |r| r.get(0)).unwrap();
         assert_eq!(new_vectors, 3);
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Windows can't delete the catalog while it's still open.
+        drop(c);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
