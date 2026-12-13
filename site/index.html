@@ -3,18 +3,28 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Still: a cosy, private photo library for your Mac</title>
-<meta name="description" content="Still is a private, local photo library for your Mac. Your existing photo folders, in one quiet place.">
+<title>Still: a cosy, private photo library for your computer</title>
+<meta name="description" content="Still is a private, local photo library for your computer. Your existing photo folders, in one quiet place.">
 <meta name="theme-color" content="#f3f5ef">
 <link rel="icon" type="image/png" href="icon.png">
-<!-- Rounded fallback for browsers without ui-rounded (Safari uses the Mac's SF Pro Rounded). -->
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800&display=swap" rel="stylesheet">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-faIdYkAXW0lZk9Ro6zfqR7zcajzrrck4TCmf6me3J+0=' 'sha256-OZAtQxBv3/vypVpJuOc45pRx4xtYvQ+WgqPLuf0K3h4='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src https://api.github.com; base-uri 'self'; form-action 'none'; object-src 'none'">
 <script>
   // Apply the saved theme before first paint to avoid a flash.
   try { var t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
 </script>
 <style>
+  /* Rounded fallback for browsers without ui-rounded (Safari uses the Mac's SF Pro Rounded).
+     Nunito (SIL OFL 1.1, fonts/OFL-Nunito.txt) is served from this site, never from a font CDN. */
+  @font-face {
+    font-family: "Nunito"; font-style: normal; font-display: swap; font-weight: 200 1000;
+    src: url(fonts/nunito-latin-wght-normal.woff2) format("woff2");
+    unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+  }
+  @font-face {
+    font-family: "Nunito"; font-style: normal; font-display: swap; font-weight: 200 1000;
+    src: url(fonts/nunito-latin-ext-wght-normal.woff2) format("woff2");
+    unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+  }
   :root {
     --bg: #fbfbf8; --band: #eef3ea; --surface: #ffffff; --text: #1d211b; --muted: #687064; --line: #e3e7de;
     --accent: #4a6d4b; --accent-soft: #dfe9d8; --on-accent: #ffffff; --code-bg: #eef1ea; --heart: #e06c75;
@@ -217,10 +227,10 @@
         <svg class="cat" width="200" height="150" aria-hidden="true"><use href="#cat"/></svg>
       </button>
       <h1>A cosy home for<br>your photos.</h1>
-      <p class="lede">Still gathers the photo folders already on your Mac into one quiet timeline. Nothing is uploaded, ever.</p>
+      <p class="lede">Still gathers the photo folders already on your computer into one quiet timeline. Nothing is uploaded, ever.</p>
       <a class="dl" id="dl" href="https://github.com/A3In1/Still/releases/latest">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"/></svg>
-        Download for Mac
+        <span id="dl-label">Download for Mac</span>
       </a>
       <p class="dl-note muted" id="dl-note">Free · Apple Silicon · macOS 11 or later</p>
     </section>
@@ -246,7 +256,7 @@
       <div class="feature">
         <div class="doodle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="9" r="3.2"/><path d="M3.5 19c.8-3 3-4.5 5.5-4.5s4.7 1.5 5.5 4.5"/><circle cx="16.5" cy="8" r="2.5"/><path d="M15.5 13.2c2.4-.3 4.4 1 5 3.8"/></svg></div>
         <h3>People</h3>
-        <p>Faces are found and grouped on your Mac, so you can name the people you love.</p>
+        <p>Faces are found and grouped on your computer, so you can name the people you love.</p>
       </div>
       <div class="feature">
         <div class="doodle"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20s-7-4.4-7-10a4 4 0 0 1 7-2.6A4 4 0 0 1 19 10c0 5.6-7 10-7 10z"/></svg></div>
@@ -264,7 +274,7 @@
 
 <div class="wrap">
   <section class="privacy" aria-labelledby="privacy-h">
-    <h2 id="privacy-h">Nothing leaves your Mac.</h2>
+    <h2 id="privacy-h">Nothing leaves your computer.</h2>
     <p class="section-lede" style="margin: 0 auto">Still works fully offline. Your photos are yours and stay that way.</p>
     <div class="stickers">
       <span class="sticker"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M7 18a4.5 4.5 0 0 1-.5-9 6 6 0 0 1 11.5 1.5A3.8 3.8 0 0 1 17.5 18zM4 4l16 16"/></svg>No cloud</span>
@@ -275,7 +285,7 @@
 
   <section class="guide">
     <div class="card">
-      <h2 id="install">First launch</h2>
+      <h2 id="install">First launch on a Mac</h2>
       <p>Still isn’t notarized by Apple yet, so macOS is a little shy the first time you open it.</p>
       <ol>
         <li><span>Drag Still to <b>Applications</b>.</span></li>
@@ -327,13 +337,26 @@
     });
   });
 
-  // Point the button straight at the newest Apple Silicon DMG; falls back to the releases page.
+  // Point the button straight at the newest build for this visitor's system. Windows and Linux
+  // only take over when the latest release really has their file; otherwise it stays the Mac DMG,
+  // and without the GitHub API it stays the releases page.
+  var builds = [
+    { os: /Win/, file: /_x64-setup\.exe$/, label: 'Download for Windows', note: 'Free · Windows, 64-bit' },
+    { os: /Linux/, file: /_amd64\.AppImage$/, label: 'Download for Linux', note: 'Free · Linux AppImage, 64-bit' },
+    { os: /.*/, file: /_aarch64\.dmg$/, label: 'Download for Mac', note: 'Free · Apple Silicon · macOS 11 or later' }
+  ];
+  var ua = navigator.userAgent, platform = (navigator.userAgentData && navigator.userAgentData.platform) || navigator.platform || '';
+  var mobile = /Android|iPhone|iPad/.test(ua);
   fetch('https://api.github.com/repos/A3In1/Still/releases/latest')
     .then(function (r) { return r.ok ? r.json() : Promise.reject(r.status); })
     .then(function (rel) {
-      var dmg = (rel.assets || []).find(function (a) { return /_aarch64\.dmg$/.test(a.name); });
-      if (dmg) document.getElementById('dl').href = dmg.browser_download_url;
-      document.getElementById('dl-note').textContent = 'Free · Apple Silicon · macOS 11 or later · ' + rel.tag_name;
+      var assets = rel.assets || [];
+      var pick = function (b) { return assets.find(function (a) { return b.file.test(a.name); }); };
+      var build = builds.find(function (b) { return !mobile && b.os.test(platform) && pick(b); }) || builds[builds.length - 1];
+      var asset = pick(build);
+      if (asset) document.getElementById('dl').href = asset.browser_download_url;
+      document.getElementById('dl-label').textContent = build.label;
+      document.getElementById('dl-note').textContent = build.note + ' · ' + rel.tag_name;
     })
     .catch(function () {});
 </script>

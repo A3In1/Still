@@ -15,8 +15,8 @@
   --overlay: rgba(31, 31, 31, 0.45);
   --viewer-bg: #0d0d0c;
 
-  /* Plain system face (SF Pro Text), nothing to download. */
-  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif;
+  /* System face (SF Pro Text) on the Mac; bundled Inter elsewhere. Nothing is downloaded. */
+  --font: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', 'Inter Variable', sans-serif;
   --fs-title: 22px;
   --fs-year: 22px;
   --fs-day: 14px;
