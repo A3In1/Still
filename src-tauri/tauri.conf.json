@@ -42,6 +42,14 @@
       "resources/models/": "models/"
     },
     "createUpdaterArtifacts": true,
+    "linux": {
+      "deb": {
+        "recommends": ["ffmpeg", "libheif1", "libheif-plugin-libde265 | libde265-0", "libraw23 | libraw20"]
+      },
+      "rpm": {
+        "recommends": ["ffmpeg", "libheif", "LibRaw"]
+      }
+    },
     "macOS": {
       "signingIdentity": "-",
       "minimumSystemVersion": "11.0"

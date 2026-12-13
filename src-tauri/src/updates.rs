@@ -12,12 +12,25 @@ struct UpdateMenu {
     ready: AtomicBool,
 }
 
-/// Default menu with the update item placed under the app's name menu (macOS).
+/// Default menu with the update item under the app's name menu on macOS (right after
+/// "About Still"), and at the top of the Help menu on Windows and Linux, which have no app menu.
 pub fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let menu = Menu::default(app)?;
     let item = MenuItem::with_id(app, MENU_ID, "Check for Updates…", true, None::<&str>)?;
-    if let Some(MenuItemKind::Submenu(app_menu)) = menu.items()?.into_iter().next() {
-        app_menu.insert(&item, 1)?; // right after "About Still"
+    let submenus: Vec<_> = menu
+        .items()?
+        .into_iter()
+        .filter_map(|kind| match kind {
+            MenuItemKind::Submenu(submenu) => Some(submenu),
+            _ => None,
+        })
+        .collect();
+    if cfg!(target_os = "macos") {
+        if let Some(app_menu) = submenus.first() {
+            app_menu.insert(&item, 1)?;
+        }
+    } else if let Some(help) = submenus.iter().find(|s| s.text().is_ok_and(|t| t.replace('&', "") == "Help")).or(submenus.last()) {
+        help.insert(&item, 0)?;
     }
     app.manage(UpdateMenu { item, ready: AtomicBool::new(false) });
     Ok(menu)

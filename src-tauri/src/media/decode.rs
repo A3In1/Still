@@ -14,7 +14,7 @@ pub enum Kind {
     Video,
     Unknown,
 }
-/// Camera RAW containers; ImageIO decodes them (or their embedded preview) on macOS.
+/// Camera RAW containers; ImageIO decodes them on macOS, WIC on Windows and LibRaw on Linux.
 pub const RAW_EXTS: &[&str] = &[
     "raw", "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "raf", "orf", "rw2", "pef", "srw",
 ];
@@ -139,6 +139,18 @@ pub fn open_oriented(
         }
         // Unsupported native codecs can still use the existing image-crate decoder.
         // Never apply EXIF a second time to successful ImageIO output.
+    }
+    // HEIC, AVIF, RAW and JPEG XL go to the system codecs (WIC on Windows, libheif and LibRaw
+    // on Linux). When those cannot read the file, the embedded preview and image crate below
+    // still get their turn.
+    #[cfg(not(target_os = "macos"))]
+    {
+        let kind = sniff(path);
+        if matches!(kind, Kind::Heif | Kind::Avif | Kind::Raw | Kind::Jxl) {
+            if let Ok(image) = super::system::decode(path, kind, edge) {
+                return Ok(image);
+            }
+        }
     }
     if let Some(edge) = edge.filter(|edge| *edge <= 512) {
         if let Some(image) = embedded_thumbnail(path, edge) {

@@ -270,10 +270,11 @@ fn model_version(app: &tauri::AppHandle, models: &Path) -> Result<String> {
     let manifest = Manifest::read(models)?;
     set_tuning(manifest.thresholds);
     // Hardware (CoreML) embeddings are a separate vector space and never mix with CPU ones.
+    // CoreML is macOS only, so the setting is ignored elsewhere (a settings file copied from a Mac).
     Ok(format!(
         "{}{}",
         manifest.version,
-        if setting(&state, "hardwareFaces") {
+        if cfg!(target_os = "macos") && setting(&state, "hardwareFaces") {
             "-coreml"
         } else {
             ""
