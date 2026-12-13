@@ -132,6 +132,22 @@ pub fn thumbhash(image: &image::DynamicImage) -> String {
     base64::engine::general_purpose::STANDARD.encode(hash)
 }
 
+/// A PNG's EXIF DateTimeOriginal. Still writes a PNG's EXIF as a zTXt "Raw profile type exif"
+/// chunk (little_exif), which kamadak-exif does not read; on macOS ImageIO reads it instead.
+/// Without this, a date edited on Windows or Linux would not survive the next scan.
+#[cfg(not(target_os = "macos"))]
+fn png_exif_datetime(path: &std::path::Path) -> Option<String> {
+    if !path.extension()?.to_str()?.eq_ignore_ascii_case("png") {
+        return None;
+    }
+    let metadata = little_exif::metadata::Metadata::new_from_path(path).ok()?;
+    let date = metadata.get_tag_by_hex(0x9003, None).find_map(|tag| match tag {
+        ExifTag::DateTimeOriginal(value) => Some(value.clone()),
+        _ => None,
+    });
+    date
+}
+
 /// Generate a video thumbnail by using ffmpeg if available.
 /// Falls back to None if ffmpeg not installed.
 fn generate_video_thumb(path: &std::path::Path, thumb_dir: &std::path::Path) -> Option<Thumbnail> {
@@ -404,8 +420,12 @@ pub fn parse_single_file(
         }
 
         if !exif_date {
-            if let Some(Ok(parsed)) = rich.exif_datetime.as_deref().map(|s| {
-                chrono::NaiveDateTime::parse_from_str(s.trim(), "%Y:%m:%d %H:%M:%S")
+            #[cfg(target_os = "macos")]
+            let exif_datetime = rich.exif_datetime.clone();
+            #[cfg(not(target_os = "macos"))]
+            let exif_datetime = rich.exif_datetime.clone().or_else(|| png_exif_datetime(path));
+            if let Some(Ok(parsed)) = exif_datetime.as_deref().map(|s| {
+                chrono::NaiveDateTime::parse_from_str(s.trim().trim_end_matches('\0'), "%Y:%m:%d %H:%M:%S")
             }) {
                 taken_at = local_timestamp(parsed);
             }

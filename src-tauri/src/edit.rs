@@ -568,6 +568,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Finder tags, comments and the Finder lock are macOS features (`xattr`, `chflags`).
+    #[cfg(target_os = "macos")]
     #[test]
     fn replace_keeps_mode_and_xattrs() {
         use std::os::unix::fs::PermissionsExt;
@@ -590,6 +592,30 @@ mod tests {
         chflags("nouchg");
         assert!(!dir.join(".a.jpg.still-part").exists());
         // A target that does not exist yet (exports) is simply created.
+        replace_atomically(&dir.join("b.jpg"), b"b", None).unwrap();
+        assert_eq!(std::fs::read(dir.join("b.jpg")).unwrap(), b"b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The part of the macOS test above that holds on every Unix: the original's mode and an
+    /// mtime just after the source survive, no temp file is left, and a new target is created.
+    #[cfg(unix)]
+    #[test]
+    fn replace_keeps_mode_on_unix() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("still-replace-unix-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jpg");
+        std::fs::write(&path, b"old bytes").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        replace_atomically(&path, b"new", Some(&path)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let after = std::fs::metadata(&path).unwrap();
+        assert_eq!(after.permissions().mode() & 0o777, 0o640);
+        assert!(after.modified().unwrap() > before, "the edit is newer than the original");
+        assert!(!dir.join(".a.jpg.still-part").exists());
         replace_atomically(&dir.join("b.jpg"), b"b", None).unwrap();
         assert_eq!(std::fs::read(dir.join("b.jpg")).unwrap(), b"b");
         let _ = std::fs::remove_dir_all(&dir);
