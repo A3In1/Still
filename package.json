@@ -13,7 +13,8 @@
     "test": "node --test tests/",
     "tauri": "tauri",
     "fetch:models": "bash scripts/fetch_models.sh",
-    "build:desktop": "npm run fetch:models && tauri build"
+    "build:desktop": "npm run fetch:models && tauri build",
+    "test": "vitest run"
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",
@@ -33,6 +34,7 @@
     "svelte": "^5.56.3",
     "svelte-check": "^4.6.0",
     "typescript": "~6.0.3",
-    "vite": "^8.0.16"
+    "vite": "^8.0.16",
+    "vitest": "^5.1.2"
   }
 }
