@@ -20,7 +20,7 @@
 - **Rich media.** HEIC, Live Photos (they play on hover), GIF/animated images, long exposures and videos.
 - **Details and places.** An info panel shows the camera, date, size, dimensions and location on a map. You can edit the name, date, location and description.
 - **Search.** `⌘K` or `/` opens the command palette to find photos and people fast.
-- **Private by design.** No account, no cloud, no telemetry. Indexes live next to your photos (`.data/` in each folder) and in the app's own data folder. Face models run locally. Fonts are bundled with the app. Network use is limited to update checks and, when you edit a photo's location, the OpenStreetMap map and place search.
+- **Private by design.** No account, no cloud, no telemetry. Indexes live next to your photos (`.data/` in each folder) and in the app's own data folder. Face models run locally. Fonts are bundled with the app. Network use is limited to update checks, OpenStreetMap map tiles when the info panel shows a photo with a location (or you edit one), and OpenStreetMap place search when you look up a place. See the [privacy policy](https://a3in1.github.io/Still/privacy.html).
 - **Light and dark themes**, and automatic updates.
 
 ![People](static/screenshots/people.png)

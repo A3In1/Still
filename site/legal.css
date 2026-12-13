@@ -1,0 +1,53 @@
+/* Shared look for the plain text pages (privacy, about). Same palette and fonts as index.html.
+   Nunito (SIL OFL 1.1, fonts/OFL-Nunito.txt) is served from this site, never from a font CDN. */
+@font-face {
+  font-family: "Nunito"; font-style: normal; font-display: swap; font-weight: 200 1000;
+  src: url(fonts/nunito-latin-wght-normal.woff2) format("woff2");
+  unicode-range: U+0000-00FF,U+0131,U+0152-0153,U+02BB-02BC,U+02C6,U+02DA,U+02DC,U+0304,U+0308,U+0329,U+2000-206F,U+20AC,U+2122,U+2191,U+2193,U+2212,U+2215,U+FEFF,U+FFFD;
+}
+@font-face {
+  font-family: "Nunito"; font-style: normal; font-display: swap; font-weight: 200 1000;
+  src: url(fonts/nunito-latin-ext-wght-normal.woff2) format("woff2");
+  unicode-range: U+0100-02BA,U+02BD-02C5,U+02C7-02CC,U+02CE-02D7,U+02DD-02FF,U+0304,U+0308,U+0329,U+1D00-1DBF,U+1E00-1E9F,U+1EF2-1EFF,U+2020,U+20A0-20AB,U+20AD-20C0,U+2113,U+2C60-2C7F,U+A720-A7FF;
+}
+:root {
+  --bg: #fbfbf8; --band: #eef3ea; --text: #1d211b; --muted: #687064; --line: #e3e7de; --accent: #4a6d4b; --accent-soft: #dfe9d8;
+  --round: ui-rounded, "SF Pro Rounded", "Nunito", -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #161616; --band: #1d1d1d; --text: #ececec; --muted: #9a9a9a; --line: #2e2e2e; --accent: #b4cca8; --accent-soft: #2a2a2a;
+    color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #161616; --band: #1d1d1d; --text: #ececec; --muted: #9a9a9a; --line: #2e2e2e; --accent: #b4cca8; --accent-soft: #2a2a2a;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html { -webkit-text-size-adjust: 100%; }
+body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.65 var(--round); -webkit-font-smoothing: antialiased; }
+.wrap { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+a { color: var(--accent); text-underline-offset: 3px; }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; border-radius: 6px; }
+header { display: flex; align-items: center; justify-content: space-between; padding: 24px 0; }
+.logo { display: flex; align-items: center; gap: 10px; font-size: 24px; font-weight: 700; letter-spacing: -.02em; color: var(--text); text-decoration: none; }
+.logo img { width: 30px; height: 30px; border-radius: 8px; }
+header nav a { color: var(--muted); font-size: 14px; text-decoration: none; }
+h1 { font-size: clamp(32px, 5vw, 44px); line-height: 1.1; letter-spacing: -.03em; margin: 24px 0 8px; }
+h2 { font-size: 22px; letter-spacing: -.015em; margin: 40px 0 8px; }
+h3 { font-size: 17px; margin: 24px 0 4px; }
+code { font: 14px ui-monospace, "SF Mono", Menlo, monospace; background: var(--band); padding: 1px 6px; border-radius: 6px; }
+.updated { color: var(--muted); margin: 0 0 24px; }
+.summary { background: var(--band); border-radius: 20px; padding: 20px 24px; }
+.summary p { margin: 0; }
+ul { padding-left: 22px; }
+li { margin: 4px 0; }
+dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 20px; margin: 0; }
+dt { color: var(--muted); }
+dd { margin: 0; }
+footer { display: flex; flex-wrap: wrap; gap: 8px 20px; padding: 24px 0 40px; margin-top: 56px; font-size: 14px; border-top: 1px solid var(--line); }
+footer a { color: var(--muted); text-decoration: none; }
+footer a:hover { color: var(--accent); }
+@media (max-width: 560px) { dl { grid-template-columns: 1fr; } dt { margin-top: 8px; } }
