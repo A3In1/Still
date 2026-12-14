@@ -12,7 +12,7 @@ Instructions for anyone (human or agent) changing Still. Read this first. The us
 | `src-tauri/resources/models/` | ONNX models. Downloaded by `npm run fetch:models` and kept out of git. |
 | `scripts/fetch_models.sh` | Model download script. Checks every file against a pinned SHA-256. |
 | `tests/` | Node tests (`node --test`), e.g. the privacy checks that keep the site and app from loading remote fonts, styles or scripts. |
-| `site/` | The static download page, deployed to GitHub Pages. |
+| `site/` | The static website, deployed to GitHub Pages: `index.html` (download page), `privacy.html` and `about.html` (contact, grievance officer) sharing `legal.css`. Every page links the legal pages from its footer; `tests/privacy.test.mjs` checks that and each page's CSP. |
 | `.github/workflows/` | CI, Pages and Release (see below). |
 
 ## Build and test
@@ -92,7 +92,7 @@ Still edits users' originals: EXIF dates, metadata and deletes. Data loss cannot
 
 ### Privacy
 
-Nothing leaves the computer apart from update checks and OpenStreetMap when the user edits a location. Do not add remote fonts, CDNs, analytics or telemetry. `tests/privacy.test.mjs` and the CSP in `tauri.conf.json` enforce this. If a change needs a new network origin, the owner must approve it.
+Nothing leaves the computer apart from update checks and OpenStreetMap (map tiles when the info panel shows a photo with a location or the user edits one, and place search). `site/privacy.html` lists every network use, so keep it in step with the code. Do not add remote fonts, CDNs, analytics or telemetry. `tests/privacy.test.mjs` and the CSP in `tauri.conf.json` enforce this. If a change needs a new network origin, the owner must approve it.
 
 ### Working in this repo
 

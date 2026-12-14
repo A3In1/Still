@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>About and contact · Still</title>
+<meta name="description" content="Who makes Still, how to get in touch, and who to contact with a complaint.">
+<meta name="theme-color" content="#f3f5ef">
+<link rel="icon" type="image/png" href="icon.png">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'sha256-faIdYkAXW0lZk9Ro6zfqR7zcajzrrck4TCmf6me3J+0='; style-src 'self'; img-src 'self'; font-src 'self'; base-uri 'self'; form-action 'none'; object-src 'none'">
+<script>
+  // Apply the saved theme before first paint to avoid a flash.
+  try { var t = localStorage.getItem('theme'); if (t) document.documentElement.dataset.theme = t; } catch (e) {}
+</script>
+<link rel="stylesheet" href="legal.css">
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <a class="logo" href="./" aria-label="Still home"><img src="icon.png" alt="">still</a>
+    <nav aria-label="Primary"><a href="./">Home</a></nav>
+  </header>
+
+  <main>
+    <h1>About and contact</h1>
+
+    <h2>About Still</h2>
+    <p>Still is a free, private photo library for your computer. It gathers the photo folders you already have into one timeline, groups faces, finds text in photos and spots duplicates, all on your own computer. There is no account and no cloud, and your photos are never uploaded. Read the <a href="privacy.html">privacy policy</a> for the few things that do go over the internet.</p>
+    <p>Still is made by [[LEGAL NAME]]. The source code is on <a href="https://github.com/A3In1/Still">GitHub</a>.</p>
+
+    <h2 id="contact">Contact us</h2>
+    <dl>
+      <dt>Made by</dt><dd>[[LEGAL NAME]]</dd>
+      <dt>Email</dt><dd><a href="mailto:[[CONTACT EMAIL]]">[[CONTACT EMAIL]]</a></dd>
+      <dt>Address</dt><dd>[[POSTAL ADDRESS]]</dd>
+      <dt>Bugs and ideas</dt><dd><a href="https://github.com/A3In1/Still/issues">GitHub issues</a> (public, so please leave out private details)</dd>
+    </dl>
+
+    <h2 id="grievance">Grievance officer</h2>
+    <p>For complaints about Still, this website or how we handle personal data, write to:</p>
+    <dl>
+      <dt>Name</dt><dd>[[GRIEVANCE OFFICER NAME]]</dd>
+      <dt>Role</dt><dd>[[GRIEVANCE OFFICER DESIGNATION]]</dd>
+      <dt>Email</dt><dd><a href="mailto:[[GRIEVANCE EMAIL]]">[[GRIEVANCE EMAIL]]</a></dd>
+    </dl>
+    <p>We will resolve your complaint within one month. If you are in India and are not satisfied with our answer, you can complain to the Data Protection Board of India.</p>
+  </main>
+
+  <footer>
+    <a href="privacy.html">Privacy policy</a>
+    <a href="about.html" aria-current="page">About and contact</a>
+    <a href="about.html#grievance">Grievance officer</a>
+    <a href="https://github.com/A3In1/Still">Source on GitHub</a>
+  </footer>
+</div>
+</body>
+</html>
