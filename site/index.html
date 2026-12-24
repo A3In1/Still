@@ -158,6 +158,7 @@
   footer a { color: var(--muted); transition: color .15s; }
   footer a:hover { color: var(--accent); }
   .tiny-cat { display: inline-flex; align-items: center; gap: 10px; }
+  .foot-links { display: flex; flex-wrap: wrap; gap: 6px 20px; }
 
   /* One orchestrated entrance for the hero. */
   .hero > * { animation: rise .7s var(--spring) both; }
@@ -310,7 +311,12 @@
 <div class="wrap">
   <footer>
     <span class="tiny-cat muted"><svg class="cat" width="44" height="33" aria-hidden="true"><use href="#cat"/></svg>Still. Local, offline, yours.</span>
-    <a href="https://github.com/A3In1/Still">Source on GitHub</a>
+    <nav class="foot-links" aria-label="Legal">
+      <a href="privacy.html">Privacy policy</a>
+      <a href="about.html">About and contact</a>
+      <a href="about.html#grievance">Grievance officer</a>
+      <a href="https://github.com/A3In1/Still">Source on GitHub</a>
+    </nav>
   </footer>
 </div>
 

@@ -3,7 +3,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -30,7 +30,9 @@ function remoteRefs(html) {
   return refs;
 }
 
-for (const page of ['site/index.html', 'src/app.html']) {
+const sitePages = readdirSync(join(root, 'site')).filter((f) => f.endsWith('.html')).map((f) => `site/${f}`);
+
+for (const page of [...sitePages, 'src/app.html']) {
   test(`${page} loads no web fonts from other servers`, () => {
     assert.doesNotMatch(read(page), FONT_HOSTS);
   });
@@ -54,24 +56,36 @@ test('site fonts are bundled next to the page', () => {
   for (const u of urls) assert.ok(existsSync(join(root, 'site', u)), `missing site/${u}`);
 });
 
-test('site CSP only allows itself, plus the GitHub API for the download button', () => {
-  const html = read('site/index.html');
-  const meta = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
-  assert.ok(meta, 'site/index.html should set a Content-Security-Policy meta tag');
-  const csp = parseCsp(meta[1]);
-  assert.deepEqual(csp['default-src'], ["'self'"]);
-  assert.deepEqual(csp['font-src'], ["'self'"]);
-  assert.deepEqual(csp['connect-src'], ['https://api.github.com']);
-  assert.ok(!csp['script-src'].includes("'unsafe-inline'"), 'inline scripts go through hashes');
+for (const page of sitePages) {
+  test(`${page} CSP only allows itself, plus the GitHub API for the download button`, () => {
+    const html = read(page);
+    const meta = html.match(/<meta http-equiv="Content-Security-Policy" content="([^"]+)">/);
+    assert.ok(meta, `${page} should set a Content-Security-Policy meta tag`);
+    const csp = parseCsp(meta[1]);
+    assert.deepEqual(csp['default-src'], ["'self'"]);
+    assert.deepEqual(csp['font-src'], ["'self'"]);
+    // Only the home page talks to the GitHub API (to pick the right download).
+    if (page === 'site/index.html') assert.deepEqual(csp['connect-src'], ['https://api.github.com']);
+    else assert.equal(csp['connect-src'], undefined);
+    assert.ok(!(csp['script-src'] ?? []).includes("'unsafe-inline'"), 'inline scripts go through hashes');
 
-  // Every inline script must be allowed by hash, or the browser silently drops it.
-  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
-  assert.ok(scripts.length > 0);
-  for (const body of scripts) {
-    const hash = `'sha256-${createHash('sha256').update(body).digest('base64')}'`;
-    assert.ok(csp['script-src'].includes(hash), `script-src is missing ${hash}; update the CSP after editing an inline script`);
-  }
-});
+    // Every inline script must be allowed by hash, or the browser silently drops it.
+    const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].map((m) => m[1]);
+    for (const body of scripts) {
+      const hash = `'sha256-${createHash('sha256').update(body).digest('base64')}'`;
+      assert.ok(csp['script-src'].includes(hash), `script-src is missing ${hash}; update the CSP after editing an inline script`);
+    }
+  });
+
+  test(`${page} footer links the privacy policy and the about/contact page`, () => {
+    const footer = read(page).match(/<footer[\s\S]*?<\/footer>/);
+    assert.ok(footer, `${page} should have a <footer>`);
+    for (const target of ['privacy.html', 'about.html']) {
+      assert.match(footer[0], new RegExp(`href="(?:\\./)?${target.replace('.', '\\.')}"`), `${page} footer should link ${target}`);
+      assert.ok(existsSync(join(root, 'site', target)), `missing site/${target}`);
+    }
+  });
+}
 
 test('app CSP allows fonts only from the app itself', () => {
   const conf = JSON.parse(read('src-tauri/tauri.conf.json'));

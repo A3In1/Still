@@ -12,6 +12,9 @@ jobs:
   build:
     strategy:
       fail-fast: false
+      # One job at a time: parallel jobs would each upload latest.json and overwrite the others'
+      # platforms, leaving some installs without updates.
+      max-parallel: 1
       matrix:
         include:
           - runner: macos-latest # Apple Silicon
