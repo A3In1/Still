@@ -10,6 +10,8 @@ Instructions for anyone (human or agent) changing Still. Read this first. The us
 | `src-tauri/src/` | Rust backend (Tauri 2): `scanner.rs`, `indexing.rs`, `db.rs`, `edit.rs`, `media/`, `ml/`, `people.rs`, `updates.rs`, … |
 | `src-tauri/src/media/native.m` | Objective-C bridge to ImageIO / AVFoundation / Vision. Compiled by `build.rs` on macOS only. |
 | `src-tauri/resources/models/` | ONNX models. Downloaded by `npm run fetch:models` and kept out of git. |
+| `src-tauri/src/places.rs`, `places.bin` | Offline "nearest city" lookup. `scripts/pack_places.mjs` packs the data. |
+| `src-tauri/vendor/osakit/` | crates.io source with fewer features turned on; see the note in its `Cargo.toml`. |
 | `scripts/fetch_models.sh` | Model download script. Checks every file against a pinned SHA-256. |
 | `tests/` | Node tests (`node --test`), e.g. the privacy checks that keep the site and app from loading remote fonts, styles or scripts. |
 | `site/` | The static website, deployed to GitHub Pages: `index.html` (download page), `privacy.html` and `about.html` (contact, grievance officer) sharing `legal.css`. Every page links the legal pages from its footer; `tests/privacy.test.mjs` checks that and each page's CSP. |
@@ -31,6 +33,15 @@ cd src-tauri && cargo test --locked
 - `npm run fetch:models` reuses `~/.insightface/models/buffalo_l` if it is there. Otherwise it downloads buffalo_l (~280 MB), PP-OCRv5 and DINOv2. Never commit model files. If you change a model, update its SHA-256 in `scripts/fetch_models.sh`.
 - `npm run tauri dev` runs the app. `npm run build:desktop` makes a bundle and needs the updater signing key (see "Secrets").
 - In frontend tests, mock Tauri APIs with `vi.mock`. Tests run in UTC.
+
+### Keep the build folder small
+
+`src-tauri/target` is about 1.7 GB for a dev build and 1.7 GB for a release build with its bundles. To keep it there:
+
+- Turn on only the crate features Still uses (`cargo tree -e features`), and check `cargo tree -d` before adding a crate that brings a second version of a library.
+- Keep `crate-type = ["rlib"]`, and keep debug info off for dependencies in `[profile.dev]`.
+- `build.rs` keeps the models from being copied into `target/`; unbundled builds read `resources/models` directly (`ml::model_dir`).
+- Cargo never deletes files of old dependency versions. `cargo clean` in `src-tauri` does; the next build then compiles everything again.
 
 ### No Rust on the deck server: CI is the source of truth
 

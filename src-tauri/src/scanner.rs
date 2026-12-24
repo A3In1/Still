@@ -1,12 +1,10 @@
 use exif::{In, Reader as ExifReader, Tag, Value};
 use little_exif::exif_tag::ExifTag;
 use little_exif::rational::uR64;
-use reverse_geocoder::ReverseGeocoder;
 use std::time::SystemTime;
 
-use crate::db::MediaRecord;
+use crate::{db::MediaRecord, places};
 
-pub static GEOCODER: std::sync::LazyLock<ReverseGeocoder> = std::sync::LazyLock::new(ReverseGeocoder::new);
 
 /// EXIF capture times are local wall-clock time with no zone; read them in the Mac's zone,
 /// the same zone the timeline and date editor display in.
@@ -395,9 +393,9 @@ pub fn parse_single_file(
                     ) {
                         lat = Some(l);
                         lng = Some(g);
-                        let record = GEOCODER.search((l, g));
-                        city = Some(record.record.name.clone().to_string());
-                        country = Some(record.record.cc.clone().to_string());
+                        let place = places::nearest(l, g);
+                        city = Some(place.0.to_string());
+                        country = Some(place.1.to_string());
                     }
                 }
             }
@@ -450,9 +448,9 @@ pub fn parse_single_file(
     if let (Some(lat), Some(lng)) = (rich.lat, rich.lng) {
         record.lat = Some(lat);
         record.lng = Some(lng);
-        let place = GEOCODER.search((lat, lng));
-        record.city = Some(place.record.name.to_string());
-        record.country = Some(place.record.cc.to_string());
+        let place = places::nearest(lat, lng);
+        record.city = Some(place.0.to_string());
+        record.country = Some(place.1.to_string());
     }
     Some((record, rich))
 }

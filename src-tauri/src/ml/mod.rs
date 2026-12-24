@@ -16,16 +16,13 @@ pub fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-/// Folder holding the .onnx files: the source tree in debug builds, the bundle otherwise.
+/// Folder holding the .onnx files: the bundle, or the source tree when running unbundled (build.rs
+/// keeps the models from being copied into target/). Debug builds always use the source tree.
 pub fn model_dir(app: &tauri::AppHandle) -> Result<PathBuf> {
-    #[cfg(debug_assertions)]
-    {
-        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/models");
-        if path.join("manifest.json").exists() {
-            return Ok(path);
-        }
-    }
-    Ok(app.path().resource_dir().map_err(err)?.join("models"))
+    let bundled = app.path().resource_dir().map_err(err)?.join("models");
+    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources/models");
+    let unbundled = cfg!(debug_assertions) || !bundled.join("manifest.json").exists();
+    Ok(if unbundled && source.join("manifest.json").exists() { source } else { bundled })
 }
 
 /// One ONNX Runtime environment per process, with ORT's usage telemetry off (Still is private).

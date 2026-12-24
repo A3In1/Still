@@ -10,7 +10,7 @@
   <a href="https://github.com/A3In1/Still/releases">Releases</a>
 </p>
 
-![Still timeline](static/screenshots/timeline.png)
+![Still timeline](.github/screenshots/timeline.png)
 
 ## Features
 
@@ -23,7 +23,7 @@
 - **Private by design.** No account, no cloud, no telemetry. Indexes live next to your photos (`.data/` in each folder) and in the app's own data folder. Face models run locally. Fonts are bundled with the app. Network use is limited to update checks, OpenStreetMap map tiles when the info panel shows a photo with a location (or you edit one), and OpenStreetMap place search when you look up a place. See the [privacy policy](https://a3in1.github.io/Still/privacy.html).
 - **Light and dark themes**, and automatic updates.
 
-![People](static/screenshots/people.png)
+![People](.github/screenshots/people.png)
 
 ## Install
 
