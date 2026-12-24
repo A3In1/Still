@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [release, dev]
+        profile: [dev]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -30,7 +30,11 @@ jobs:
         run: time npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
       - if: matrix.profile == 'dev'
         working-directory: src-tauri
+        env: { CARGO_INCREMENTAL: 1 }
         run: time cargo build --no-default-features
+      - if: matrix.profile == 'test'
+        working-directory: src-tauri
+        run: cargo test --all-targets && cargo test --release --lib places
       - run: |
           cd src-tauri/target
           du -sh . ./*
@@ -40,5 +44,3 @@ jobs:
           find . -name 'Still.app' -exec sh -c 'du -sk "$1"/Contents/* ; ls -lR "$1"/Contents | head -50' _ {} \;
           ls -la ~/Library/Caches/ort.pyke.io 2>/dev/null; du -sh ~/Library/Caches/ort.pyke.io ~/.cargo/registry 2>/dev/null || true
           for b in release/Still debug/Still; do [ -f $b ] && size -m $b | head -60; done; true
-      - working-directory: src-tauri
-        run: cargo tree --target aarch64-apple-darwin -e features,normal,build --no-dedupe --depth 3 2>/dev/null | head -400; cargo tree --target aarch64-apple-darwin -d
