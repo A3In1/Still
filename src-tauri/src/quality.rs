@@ -102,7 +102,11 @@ fn ensure_eyes(app: &AppHandle, ids: &[i64]) -> Result<()> {
         return Ok(());
     }
     // Without the face models, ranking falls back to exposure and sharpness.
-    let Ok(mut models) = crate::ml::model_dir(app).and_then(|d| crate::ml::face::Models::load(&d, None)) else {
+    let models = crate::ml::model_dir(app).and_then(|d| {
+        let files = crate::ml::fetch::locate(app, &d, &crate::ml::manifest::Manifest::read(&d)?)?;
+        crate::ml::face::Models::open(files, None)
+    });
+    let Ok(mut models) = models else {
         return Ok(());
     };
     for (id, path, rev) in missing {

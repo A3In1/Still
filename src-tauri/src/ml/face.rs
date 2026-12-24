@@ -1,13 +1,14 @@
 //! InsightFace buffalo_l in Rust: SCRFD detection (det_10g), ArcFace embedding (w600k_r50) and
 //! 106-point landmarks (2d106det). Pre/post-processing mirrors insightface 0.7 so embeddings stay
 //! in the same vector space as those the old Python worker stored (no re-index needed).
+use super::fetch::FaceFiles;
+use super::manifest::tuning;
 use super::{blob, err, resize, run, session, warp, Result};
 use image::RgbImage;
 use ort::session::Session;
 use std::path::{Path, PathBuf};
 
 const DET_SIZE: u32 = 640;
-const DET_THRESH: f32 = 0.65;
 const NMS: f32 = 0.4;
 const MAX_FACES: usize = 128;
 /// ArcFace 112×112 alignment template (insightface `arcface_dst`).
@@ -24,16 +25,21 @@ pub struct Models {
     det: Session,
     rec: Option<Session>,
     lmk: Option<Session>,
-    dir: PathBuf,
+    files: FaceFiles,
     coreml: Option<PathBuf>,
 }
 impl Models {
+    /// All three models from one folder (the bundle, or a test folder).
     pub fn load(dir: &Path, coreml: Option<&Path>) -> Result<Self> {
+        Self::open(FaceFiles::in_dir(dir), coreml)
+    }
+    /// Models wherever they are (the detector and recogniser may be downloaded ones).
+    pub fn open(files: FaceFiles, coreml: Option<&Path>) -> Result<Self> {
         Ok(Self {
-            det: session(&dir.join("det_10g.onnx"), coreml, true)?,
+            det: session(&files.det, coreml, true)?,
             rec: None,
             lmk: None,
-            dir: dir.into(),
+            files,
             coreml: coreml.map(Into::into),
         })
     }
@@ -63,13 +69,14 @@ pub fn detect(m: &mut Models, img: &RgbImage) -> Result<Vec<Face>> {
     if out.len() != 9 {
         return Err("Unexpected face detector outputs".into());
     }
+    let det_thresh = tuning().det_thresh;
     let mut faces = Vec::new();
     for (i, stride) in [8usize, 16, 32].into_iter().enumerate() {
         let (scores, boxes, kps) = (&out[i].1, &out[i + 3].1, &out[i + 6].1);
         let cols = DET_SIZE as usize / stride;
         let st = stride as f32;
         for (idx, &score) in scores.iter().enumerate() {
-            if score < DET_THRESH {
+            if score < det_thresh {
                 continue;
             }
             let cell = idx / 2;
@@ -124,7 +131,7 @@ pub fn similarity(src: &[[f32; 2]], dst: &[[f32; 2]]) -> [f32; 6] {
 pub fn embed(m: &mut Models, img: &RgbImage, kps: &[[f32; 2]; 5]) -> Result<Vec<f32>> {
     let aligned = warp(img, similarity(kps, &ARCFACE), 112, 112);
     if m.rec.is_none() {
-        m.rec = Some(session(&m.dir.join("w600k_r50.onnx"), m.coreml.as_deref(), true)?);
+        m.rec = Some(session(&m.files.rec, m.coreml.as_deref(), true)?);
     }
     let out = run(m.rec.as_mut().unwrap(), vec![1, 3, 112, 112], blob(&aligned, [0, 1, 2], [127.5; 3], [1. / 127.5; 3]))?;
     let v = &out.first().ok_or("No embedding")?.1;
@@ -138,7 +145,7 @@ pub fn embed(m: &mut Models, img: &RgbImage, kps: &[[f32; 2]; 5]) -> Result<Vec<
 /// 106 landmarks (insightface Landmark): 192×192 crop at 1.5× the box, outputs in [-1, 1].
 pub fn landmarks(m: &mut Models, img: &RgbImage, bbox: &[f32; 4]) -> Result<Vec<[f32; 2]>> {
     if m.lmk.is_none() {
-        m.lmk = Some(session(&m.dir.join("2d106det.onnx"), None, true)?);
+        m.lmk = Some(session(&m.files.lmk, None, true)?);
     }
     let (cx, cy) = ((bbox[0] + bbox[2]) / 2., (bbox[1] + bbox[3]) / 2.);
     let s = 192. / ((bbox[2] - bbox[0]).max(bbox[3] - bbox[1]) * 1.5);
@@ -240,6 +247,7 @@ pub fn find(m: &mut Models, frames: &[Frame]) -> Result<Vec<Found>> {
         vector: Vec<f32>,
         samples: Vec<(f32, Vec<f32>)>,
     }
+    let tune = tuning();
     let mut tracks: Vec<Track> = Vec::new();
     for frame in frames {
         let img = &frame.image;
@@ -278,7 +286,7 @@ pub fn find(m: &mut Models, frames: &[Frame]) -> Result<Vec<Found>> {
                 let a = t.face.bbox;
                 let inter = (a[2].min(bbox[2]) - a[0].max(bbox[0])).max(0.) * (a[3].min(bbox[3]) - a[1].max(bbox[1])).max(0.);
                 let overlap = inter / ((a[2] - a[0]) * (a[3] - a[1]) + area - inter).max(1.);
-                if (cosine >= 0.70 || cosine >= 0.55 && overlap >= 0.3) && best.is_none_or(|(c, _)| cosine > c) {
+                if (cosine >= tune.track || cosine >= tune.track_overlap && overlap >= 0.3) && best.is_none_or(|(c, _)| cosine > c) {
                     best = Some((cosine, i));
                 }
             }

@@ -761,11 +761,12 @@ pub async fn get_merge_suggestions(
         // Bound the pairwise pass on very large libraries to the most-photographed people.
         people.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         people.truncate(1500);
+        let suggest = crate::ml::manifest::tuning().suggest;
         let mut pairs = Vec::new();
         for (i, a) in people.iter().enumerate() {
             for b in &people[i + 1..] {
                 let score = dot(&a.2, &b.2);
-                if score <= 0.5 {
+                if score <= suggest {
                     continue;
                 }
                 let (an, a_named) = &names[&a.0];
