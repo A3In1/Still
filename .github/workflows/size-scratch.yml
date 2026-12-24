@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        profile: [dev]
+        profile: [release, dev]
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v7
@@ -44,3 +44,11 @@ jobs:
           find . -name 'Still.app' -exec sh -c 'du -sk "$1"/Contents/* ; ls -lR "$1"/Contents | head -50' _ {} \;
           ls -la ~/Library/Caches/ort.pyke.io 2>/dev/null; du -sh ~/Library/Caches/ort.pyke.io ~/.cargo/registry 2>/dev/null || true
           for b in release/Still debug/Still; do [ -f $b ] && size -m $b | head -60; done; true
+      - if: matrix.profile == 'release'
+        run: |
+          app=$(find src-tauri/target/release/bundle -name Still -type f -path '*MacOS*' | head -1)
+          "$app" > app.log 2>&1 & pid=$!
+          sleep 20; if kill -0 $pid; then echo "APP STILL RUNNING AFTER 20s"; kill $pid; else echo "APP EXITED"; fi; cat app.log
+      - if: matrix.profile == 'dev'
+        working-directory: src-tauri
+        run: cargo test --all-targets --locked
