@@ -1,0 +1,46 @@
+name: Size scratch
+on:
+  push:
+    branches: [size-scratch, 'size-scratch-*']
+permissions:
+  contents: read
+concurrency:
+  group: ${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  size:
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [dev]
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with: { node-version: lts/*, cache: npm }
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v6
+        with:
+          path: src-tauri/resources/models/*.onnx
+          key: models-${{ hashFiles('scripts/fetch_models.sh') }}
+      - run: npm ci
+      - run: bash scripts/fetch_models.sh
+      - run: npm run build
+      - if: matrix.profile == 'release'
+        run: time npx tauri build --config '{"bundle":{"createUpdaterArtifacts":false}}'
+      - if: matrix.profile == 'dev'
+        working-directory: src-tauri
+        env: { CARGO_INCREMENTAL: 1 }
+        run: time cargo build --no-default-features
+      - if: matrix.profile == 'test'
+        working-directory: src-tauri
+        run: cargo test --all-targets && cargo test --release --lib places
+      - run: |
+          cd src-tauri/target
+          du -sh . ./*
+          for d in release debug; do [ -d $d ] && python3 ../../.size/measure.py $d 90; done
+          rm -rf ../x; ls -la release/bundle/* 2>/dev/null || true
+          find . -name '*.dmg' -exec ls -l {} \;
+          find . -name 'Still.app' -exec sh -c 'du -sk "$1"/Contents/* ; ls -lR "$1"/Contents | head -50' _ {} \;
+          ls -la ~/Library/Caches/ort.pyke.io 2>/dev/null; du -sh ~/Library/Caches/ort.pyke.io ~/.cargo/registry 2>/dev/null || true
+          for b in release/Still debug/Still; do [ -f $b ] && size -m $b | head -60; done; true
