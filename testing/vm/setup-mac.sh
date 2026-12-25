@@ -137,7 +137,7 @@ on run argv
 end run
 A
   rm -f "$work/ubuntu.qcow2" # UTM keeps its own copy
-  echo "The Linux VM is setting itself up: 10 to 30 minutes, one restart, then Still opens."
+  echo "The Linux VM is setting itself up: 5 to 20 minutes, one restart, then Still opens."
 }
 
 windows() {

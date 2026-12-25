@@ -11,9 +11,30 @@ users:
 # Shows the progress in the VM's window as well as in the log.
 output: {all: '| tee -a /var/log/cloud-init-output.log /dev/tty1'}
 package_update: true
+# Ubuntu's own desktop session without the extras (Firefox, snaps, firmware for real hardware):
+# about 250 MB to download instead of 1.6 GB. The cloud image's kernel already drives UTM's screen.
+apt:
+  conf: |
+    APT::Install-Recommends "0";
+    Acquire::Retries "10";
 packages:
-  - ubuntu-desktop-minimal
-  - linux-generic
+  - ubuntu-session
+  - gdm3
+  - nautilus
+  - gnome-terminal
+  - gnome-control-center
+  - gnome-shell-extension-ubuntu-dock
+  - eog
+  - yaru-theme-gnome-shell
+  - yaru-theme-gtk
+  - yaru-theme-icon
+  - fonts-ubuntu
+  - fonts-noto-color-emoji
+  - dbus-user-session
+  - pipewire-pulse
+  - xdg-desktop-portal-gnome
+  - xdg-desktop-portal-gtk
+  - xdg-user-dirs-gtk
   - spice-vdagent
   - qemu-guest-agent
   - gstreamer1.0-plugins-good
@@ -27,7 +48,7 @@ write_files:
       set -eux
       mkdir -p /run/still && mount -o ro "$(blkid -L CIDATA || blkid -L cidata)" /run/still
       cp /run/still/still.deb /tmp/still.deb
-      apt-get install -y /tmp/still.deb          # brings ffmpeg, libheif and LibRaw with it
+      apt-get install -y --install-recommends /tmp/still.deb          # brings ffmpeg, libheif and LibRaw with it
       home=/home/still
       mkdir -p $home/Pictures/Camera $home/.config/autostart
       if [ -f /run/still/photos.tar ]; then tar -xf /run/still/photos.tar -C $home/Pictures/Camera --no-same-owner; fi
