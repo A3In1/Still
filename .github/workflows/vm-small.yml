@@ -1,0 +1,37 @@
+name: Smaller Linux downloads
+
+# Repacks the Linux test installers without the AppImage, which the virtual machine doesn't use.
+on:
+  push:
+    branches: [vm-testing]
+    paths: ['.github/workflows/vm-small.yml', 'testing/vm/get-artifact.sh']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  repack:
+    strategy:
+      matrix:
+        arch: [arm64, x64]
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - run: gh run download 51749891878 -n still-linux-${{ matrix.arch }} -D all
+      - run: mkdir small && find all -name '*.deb' -exec mv {} small/ \; && sha256sum small/* && ls -l small
+      - uses: actions/upload-artifact@v6
+        with:
+          name: still-linux-${{ matrix.arch }}-deb
+          path: small/*.deb
+          if-no-files-found: error
+          retention-days: 30
+      - name: Download it back, once cut off half way
+        run: |
+          testing/vm/get-artifact.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" still-linux-${{ matrix.arch }}-deb dl/one
+          sha256sum dl/one/*
+          (timeout 1.5 testing/vm/get-artifact.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" still-linux-${{ matrix.arch }}-deb dl/two || true); ls -l dl
+          testing/vm/get-artifact.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" still-linux-${{ matrix.arch }}-deb dl/two
+          cmp dl/one/*.deb dl/two/*.deb && cmp dl/one/*.deb small/*.deb && echo SAME
