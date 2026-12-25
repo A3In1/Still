@@ -4,7 +4,7 @@ name: VM setup on a Mac
 on:
   push:
     branches: [vm-testing]
-    paths: ['.github/workflows/vm-mac.yml', 'testing/vm/**']
+    paths: ['.github/workflows/vm-mac.yml', 'testing/vm/**', '!testing/vm/windows/**', '!testing/vm/*.md']
 
 permissions:
   contents: read

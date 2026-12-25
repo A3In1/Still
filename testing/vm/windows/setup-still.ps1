@@ -1,5 +1,5 @@
-# Runs once at the first sign-in of the Windows test VM: copies the photos, installs Still, opens it,
-# then adds UTM's guest tools (network and display drivers) and ffmpeg for videos.
+# Runs once at the first sign-in of the Windows test VM: copies the photos, installs Still, adds
+# UTM's guest tools (network and display drivers) and ffmpeg for videos, then opens Still.
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 $log = Join-Path $env:PUBLIC 'still-setup.log'
 Start-Transcript -Path $log -Append | Out-Null
@@ -22,8 +22,7 @@ if (Test-Path $exe) {
         $link.TargetPath = $exe
         $link.Save()
     }
-    Start-Process $exe
-    "Still installed and opened: $exe"
+    "Still installed: $exe"
 } else { "Still did not install" }
 
 "Photo codecs:"
@@ -39,10 +38,16 @@ if ($tools) {
 foreach ($try in 1..12) {
     try { $tcp = New-Object Net.Sockets.TcpClient('github.com', 443); $tcp.Close(); break } catch { Start-Sleep 5 }
 }
+# On a new Windows, winget appears a few minutes after the first sign-in.
+foreach ($try in 1..18) { if (Get-Command winget -ErrorAction SilentlyContinue) { break }; if ($env:CI) { break }; Start-Sleep 10 }
 if (Get-Command winget -ErrorAction SilentlyContinue) {
     winget install --id Gyan.FFmpeg --exact --source winget --silent --disable-interactivity
     "ffmpeg: winget finished with $LASTEXITCODE"
 } else { "ffmpeg: winget is not ready yet; run 'winget install Gyan.FFmpeg' later" }
+
+# Opened last, with the PATH as it is now, so that it finds ffmpeg.
+$env:Path = [Environment]::GetEnvironmentVariable('Path', 'Machine') + ';' + [Environment]::GetEnvironmentVariable('Path', 'User')
+if (Test-Path $exe) { Start-Process $exe; "Still opened" }
 
 New-Item -ItemType File -Force (Join-Path $env:PUBLIC 'still-ready') | Out-Null
 Stop-Transcript | Out-Null
