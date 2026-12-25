@@ -1,0 +1,98 @@
+name: VM test installers
+
+# Unsigned installers for trying main by hand in virtual machines. Lives on the vm-testing branch
+# only; it makes workflow artifacts, never a release, and uses no secrets.
+on:
+  push:
+    branches: [vm-testing]
+    paths: ['.github/workflows/vm-testing.yml', 'src-tauri/**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-latest, name: windows-x64, bundles: nsis }
+          - { runner: windows-11-arm, name: windows-arm64, bundles: nsis }
+          - { runner: ubuntu-24.04, name: linux-x64, bundles: 'deb,appimage' }
+          - { runner: ubuntu-24.04-arm, name: linux-arm64, bundles: 'deb,appimage' }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Linux build libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev xdg-utils
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: './src-tauri -> target'
+      - uses: actions/cache@v6
+        with:
+          path: src-tauri/resources/models/*.onnx
+          key: models-${{ hashFiles('scripts/fetch_models.sh') }}
+          enableCrossOsArchive: true
+      - run: npm ci
+      - run: bash scripts/fetch_models.sh
+        shell: bash
+      - run: npx tauri build --bundles ${{ matrix.bundles }} --config testing/vm/unsigned.json
+        shell: bash
+      - uses: actions/upload-artifact@v6
+        with:
+          name: still-${{ matrix.name }}
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/deb/*.deb
+            src-tauri/target/release/bundle/appimage/*.AppImage
+          if-no-files-found: error
+          retention-days: 30
+
+      # Install it the way a person gets it, open it, and keep a picture of the screen.
+      - name: Install and open (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y ./src-tauri/target/release/bundle/deb/*.deb xvfb imagemagick
+          dpkg -l | grep -E 'libheif|libraw|ffmpeg|webkit2gtk' || true
+          xvfb-run -a -s '-screen 0 1280x800x24' bash -c 'Still & pid=$!; sleep 25; import -window root still.png; kill -0 $pid && echo STILL_RUNNING; kill $pid'
+      - name: Install and open (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem src-tauri/target/release/bundle/nsis/*.exe | Select-Object -First 1
+          Start-Process $setup.FullName -ArgumentList '/S' -Wait
+          $exe = Join-Path $env:LOCALAPPDATA 'Still\Still.exe'
+          Get-Item $exe | Format-List FullName, Length
+          $p = Start-Process $exe -PassThru
+          Start-Sleep 30
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $bmp = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+          [System.Drawing.Graphics]::FromImage($bmp).CopyFromScreen(0, 0, 0, 0, $bmp.Size)
+          $bmp.Save("$pwd\still.png")
+          $p.Refresh(); if ($p.HasExited) { "EXITED $($p.ExitCode)" } else { "STILL_RUNNING title=$($p.MainWindowTitle)"; $p.Kill() }
+      - name: Image codecs this Windows has
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          (Get-CimInstance Win32_OperatingSystem).Caption
+          Get-AppxPackage -AllUsers | Where-Object Name -match 'HEIF|HEVC|AV1|RawImage' | Format-Table Name, Version, Architecture
+      - name: Portrait photos come out upright
+        working-directory: src-tauri
+        shell: bash
+        run: cargo run --example decode_check -- ../testing/vm/samples/portrait.jpg ../testing/vm/samples/portrait.heic
+      - uses: actions/upload-artifact@v6
+        if: always()
+        with:
+          name: check-${{ matrix.name }}
+          path: still.png
+          if-no-files-found: ignore
