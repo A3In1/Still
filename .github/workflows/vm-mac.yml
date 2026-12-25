@@ -11,7 +11,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: vm-mac
+  group: vm-mac-linux
   cancel-in-progress: true
 
 jobs:
