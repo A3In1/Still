@@ -12,6 +12,7 @@ set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=${STILL_VMS:-$HOME/still-vms}
 run=${STILL_RUN:-51749891878} # the GitHub Actions run that built the installers from main
+linux_run=${STILL_LINUX_RUN:-51760211728} # the same Linux installers without the AppImage, a smaller download
 repo=A3In1/Still
 
 if [ "$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)" = 1 ]; then
@@ -51,24 +52,28 @@ utm() {
 }
 
 installer() { # installer linux|windows : downloads that installer unless it is here
-  local dir="$work/files/still-$1-$arch"
-  if [ -z "$(ls "$dir" 2>/dev/null)" ]; then
+  local dir="$work/files/still-$1-$arch" from=$run name="still-$1-$arch"
+  if [ "$1" = linux ]; then from=$linux_run name="$name-deb"; fi
+  found() { find "$dir" -type f \( -name '*.deb' -o -name '*-setup.exe' \) 2>/dev/null | head -1; }
+  if [ -z "$(found)" ]; then
     command -v gh >/dev/null && gh auth status >/dev/null 2>&1 || {
-      echo "Sign in to GitHub in a browser, open https://github.com/$repo/actions/runs/$run,"
-      echo "download still-$1-$arch and unzip it into $dir, then run this again."; exit 1; }
-    gh run download "$run" -R "$repo" -n "still-$1-$arch" -D "$dir"
+      echo "Sign in to GitHub in a browser, open https://github.com/$repo/actions/runs/$from,"
+      echo "download $name and unzip it into $dir, then run this again."; exit 1; }
+    "$here/get-artifact.sh" "$repo" "$from" "$name" "$dir"
   fi
-  find "$dir" -type f \( -name '*.deb' -o -name '*-setup.exe' \) | head -1
+  found
 }
 
 ubuntu_image() {
   local name=noble-server-cloudimg-$ubuntu.img base=https://cloud-images.ubuntu.com/noble/current
   if [ ! -f "$work/files/$name" ]; then
-    curl -fL --retry 3 -o "$work/files/$name.part" "$base/$name" >&2
+    curl -fL -C - --retry 20 --retry-all-errors --retry-delay 5 --speed-limit 1000 --speed-time 30 \
+      -o "$work/files/$name.part" "$base/$name" >&2
     local want got
     want=$(curl -fsSL "$base/SHA256SUMS" | awk -v n="*$name" '$2 == n {print $1}')
     got=$(shasum -a 256 "$work/files/$name.part" | cut -d' ' -f1)
-    [ -n "$want" ] && [ "$want" = "$got" ] || { echo "The Ubuntu image did not match its checksum" >&2; exit 1; }
+    [ -n "$want" ] && [ "$want" = "$got" ] || {
+      rm -f "$work/files/$name.part"; echo "The Ubuntu image did not match its checksum; run this again" >&2; exit 1; }
     mv "$work/files/$name.part" "$work/files/$name"
   fi
   echo "$work/files/$name"
@@ -77,7 +82,8 @@ ubuntu_image() {
 guest_tools() {
   local iso="$work/files/utm-guest-tools.iso"
   if [ ! -f "$iso" ]; then
-    curl -fL --retry 3 -o "$iso.part" https://getutm.app/downloads/utm-guest-tools-latest.iso >&2
+    curl -fL -C - --retry 20 --retry-all-errors --retry-delay 5 --speed-limit 1000 --speed-time 30 \
+      -o "$iso.part" https://getutm.app/downloads/utm-guest-tools-latest.iso >&2
     mv "$iso.part" "$iso"
   fi
   echo "$iso"

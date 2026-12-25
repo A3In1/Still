@@ -32,6 +32,7 @@ jobs:
         run: |
           testing/vm/get-artifact.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" still-linux-${{ matrix.arch }}-deb dl/one
           sha256sum dl/one/*
-          (timeout 1.5 testing/vm/get-artifact.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" still-linux-${{ matrix.arch }}-deb dl/two || true); ls -l dl
+          testing/vm/get-artifact.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" still-linux-${{ matrix.arch }}-deb dl/two & p=$!
+          until [ -s dl/two.zip ]; do sleep 0.02; done; kill $p; pkill curl || true; ls -l dl
           testing/vm/get-artifact.sh "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID" still-linux-${{ matrix.arch }}-deb dl/two
           cmp dl/one/*.deb dl/two/*.deb && cmp dl/one/*.deb small/*.deb && echo SAME

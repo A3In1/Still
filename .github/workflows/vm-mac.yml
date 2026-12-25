@@ -50,8 +50,10 @@ jobs:
       - name: Follow the Linux VM
         if: matrix.runner == 'macos-15-intel'
         run: |
-          for i in $(seq 1 16); do
-            sleep 100; [ $((i % 2)) = 0 ] && testing/vm/ci/shot.sh "linux$i"
+          tty=$(osascript -e 'tell application "UTM" to return address of serial port 1 of virtual machine named "Still on Linux"') || true
+          echo "serial: $tty"; (cat "$tty" > serial.log 2>&1 &) || true
+          for i in $(seq 1 18); do
+            sleep 100; date; tail -c 1500 serial.log | tr -d '\r' | tail -6 || true; [ $((i % 2)) = 0 ] && testing/vm/ci/shot.sh "linux$i"
             utmctl status "Still on Linux" || true
             if utmctl exec "Still on Linux" --cmd /usr/bin/pgrep -x Still 2>/dev/null | grep -q '[0-9]'; then echo STILL_OPEN; break; fi
           done

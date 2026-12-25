@@ -8,6 +8,8 @@ users:
     groups: [adm, sudo]
     sudo: 'ALL=(ALL) NOPASSWD:ALL'
     lock_passwd: true
+# Shows the progress in the VM's window as well as in the log.
+output: {all: '| tee -a /var/log/cloud-init-output.log /dev/tty1'}
 package_update: true
 packages:
   - ubuntu-desktop-minimal
