@@ -13,6 +13,7 @@ pub mod media;
 pub mod ml;
 pub mod paths;
 pub mod people;
+pub mod places;
 pub mod quality;
 pub mod scanner;
 pub mod updates;
@@ -925,16 +926,14 @@ async fn update_image_metadata(
                 .map_err(|e| e.to_string())?;
         }
         if let (Some(lat), Some(lng)) = (new_lat, new_lng) {
-            let record = scanner::GEOCODER.search((lat, lng));
-            let city = record.record.name.to_string();
-            let country = record.record.cc.to_string();
+            let (city, country) = places::nearest(lat, lng);
             local
                 .execute(
                     "UPDATE photos SET lat=?1,lng=?2,city=?3,country=?4 WHERE path=?5",
                     rusqlite::params![lat, lng, city, country, filename],
                 )
                 .map_err(|e| e.to_string())?;
-            resolved_location = Some((city, country));
+            resolved_location = Some((city.to_string(), country.to_string()));
         }
         // Preserve the actual filesystem timestamp; changing capture date must never set file mtime.
         // The next reconciliation refreshes the stat/parser state after the metadata writer finishes.

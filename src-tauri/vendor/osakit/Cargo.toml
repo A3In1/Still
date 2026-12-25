@@ -1,0 +1,29 @@
+# osakit 0.3.1 from crates.io, source unchanged. The published manifest turns on every feature of
+# Apple's Foundation, AppKit and OSAKit bindings, which cost ~190 MB of build output for the one
+# AppleScript prompt tauri-plugin-updater shows. This manifest asks only for what the source uses.
+# Drop this copy (and [patch.crates-io] in src-tauri/Cargo.toml) once osakit does the same.
+[package]
+name = "osakit"
+version = "0.3.1"
+edition = "2021"
+authors = ["Marat Dulin <mdevils@gmail.com>"]
+description = "OSAKit macOS Framework adapted for Rust"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/mdevils/rust-osakit"
+
+[dependencies]
+objc2 = "0.6.0"
+objc2-foundation = { version = "0.3.0", default-features = false, features = [
+    "std", "NSAppleEventDescriptor", "NSArray", "NSDate", "NSDictionary", "NSEnumerator", "NSKeyValueCoding",
+    "NSNull", "NSObject", "NSRange", "NSString", "NSValue",
+] }
+objc2-osa-kit = { version = "0.3.0", default-features = false, features = ["std", "OSALanguage", "OSALanguageInstance", "OSAScript"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[features]
+declare-script = []
+full = ["stable", "unstable"]
+stable = []
+unstable = ["declare-script"]

@@ -22,6 +22,18 @@ Models run inside the app through ONNX Runtime (no Python, no subprocess).
 | hdbscan-rs | 0.6.1 | MIT OR Apache-2.0 | https://github.com/JasonLovesDoggo/hdbscan-rs |
 | Face pre/post-processing ported from insightface (code) | 0.7 | MIT | https://github.com/deepinsight/insightface |
 
+## Place names
+
+| Component | Version | License | Link |
+|---|---|---|---|
+| GeoNames city list, packed into `src-tauri/src/places.bin` (from the reverse_geocoder 4.1.1 crate) | 144,561 places | CC BY 4.0 | https://www.geonames.org |
+
+## Vendored libraries
+
+| Component | Where | Version | License | Link |
+|---|---|---|---|---|
+| osakit (source unchanged, shorter feature list) | `src-tauri/vendor/osakit` | 0.3.1 | MIT OR Apache-2.0 | https://github.com/mdevils/rust-osakit |
+
 ## Text and look-alike models
 
 | Model | File | License | Link |
