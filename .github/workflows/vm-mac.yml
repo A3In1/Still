@@ -59,7 +59,7 @@ jobs:
         run: |
           utmctl stop "Still on Windows" --kill || true
           for i in $(seq 1 16); do
-            sleep 100; [ $((i % 3)) = 0 ] && testing/vm/ci/shot.sh "linux$i"
+            sleep 100; [ $((i % 2)) = 0 ] && testing/vm/ci/shot.sh "linux$i"
             utmctl status "Still on Linux" || true
             if utmctl exec "Still on Linux" --cmd /usr/bin/pgrep -x Still 2>/dev/null | grep -q '[0-9]'; then echo STILL_OPEN; break; fi
           done

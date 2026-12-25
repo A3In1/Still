@@ -118,11 +118,13 @@ on run argv
   set {vmName, cpu, ram, cores, disk, seed} to argv
   with timeout of 600 seconds
     tell application "UTM"
-      set vm to make new virtual machine with properties {backend:qemu, configuration:{name:vmName, architecture:cpu, memory:(ram as integer), cpu cores:(cores as integer), uefi:true, hypervisor:true, drives:{{interface:VirtIO, source:(POSIX file disk)}, {removable:true, interface:USB, source:(POSIX file seed)}}, displays:{{hardware:"virtio-gpu-gl-pci", dynamic resolution:true}}, network interfaces:{{mode:emulated}}, sound devices:{{hardware:"intel-hda"}}}}
+      set vm to make new virtual machine with properties {backend:qemu, configuration:{name:vmName, architecture:cpu, memory:(ram as integer), cpu cores:(cores as integer), uefi:true, hypervisor:true, drives:{{interface:VirtIO, source:(POSIX file disk)}, {removable:true, interface:USB, source:(POSIX file seed)}}, displays:{{hardware:"virtio-gpu-pci", dynamic resolution:true}}, network interfaces:{{mode:emulated}}, sound devices:{{hardware:"intel-hda"}}}}
       set config to configuration of vm
-      repeat with d in (drives of config)
-        if not removable of d then set guest size of d to 40960
-      end repeat
+      set allDrives to drives of config
+      set systemDrive to item 1 of allDrives
+      set guest size of systemDrive to 40960
+      set item 1 of allDrives to systemDrive
+      set drives of config to allDrives
       update configuration of vm with config
       start vm
       return id of vm
@@ -152,9 +154,9 @@ windows() {
 on run argv
   set {vmName, cpu, ram, cores, installer, payload, tools} to argv
   if cpu is "aarch64" then
-    set card to "virtio-ramfb-gl"
+    set card to "virtio-ramfb"
   else
-    set card to "virtio-vga-gl"
+    set card to "virtio-vga"
   end if
   with timeout of 600 seconds
     tell application "UTM"
