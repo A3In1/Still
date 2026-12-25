@@ -6,12 +6,12 @@ in `~/still-vms` and in UTM.
 
 ```sh
 git fetch origin vm-testing
-git worktree add ../still-vm-testing FETCH_HEAD   # leaves the Still folder as it is
+git worktree add --detach ../still-vm-testing origin/vm-testing   # leaves the Still folder as it is
 cd ../still-vm-testing/testing/vm
 ```
 
 The scripts may still get fixes. Before creating each VM, run
-`git fetch origin vm-testing && git checkout FETCH_HEAD` in `still-vm-testing`.
+`git fetch origin vm-testing && git checkout --detach origin/vm-testing` in `still-vm-testing`.
 
 ## What gets installed or downloaded
 
