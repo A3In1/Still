@@ -218,6 +218,13 @@ mod heif {
                     *lib.get(concat!($name, "\0").as_bytes()).ok()?
                 };
             }
+            // libheif 1.14+ keeps its HEVC decoder (libde265) in a plugin that heif_init loads;
+            // without it iPhone HEICs can fail with "No decoding plugin". Older libheif has no
+            // heif_init and the decoder built in.
+            type Init = unsafe extern "C" fn(*const c_void) -> Error;
+            if let Ok(init) = lib.get::<Init>(b"heif_init\0") {
+                let _ = init(std::ptr::null());
+            }
             Some(Api {
                 context_alloc: sym!("heif_context_alloc"),
                 context_free: sym!("heif_context_free"),
@@ -243,6 +250,13 @@ mod heif {
         } else {
             unsafe { std::ffi::CStr::from_ptr(error.message) }.to_string_lossy().into_owned()
         };
+        // heif_error_Unsupported_feature / heif_suberror_Unsupported_codec: no HEVC decoder.
+        if error.code == 4 && error.subcode == 3001 {
+            return Err(format!(
+                "libheif has no HEIC decoder; install its libde265 plugin \
+                 (libheif-plugin-libde265 on Debian and Ubuntu) ({message})"
+            ));
+        }
         Err(format!("libheif could not decode this image ({message})"))
     }
 
