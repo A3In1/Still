@@ -11,7 +11,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: vm-mac-3
+  group: vm-mac-4
   cancel-in-progress: true
 
 jobs:
@@ -44,7 +44,9 @@ jobs:
       - uses: actions/checkout@v7
       - run: testing/vm/setup-mac.sh utm
       - run: testing/vm/ci/allow.sh
-      - run: testing/vm/setup-mac.sh linux testing/vm/samples
+      - run: STILL_DISC=USB testing/vm/setup-mac.sh linux testing/vm/samples
+      - run: sleep 45; testing/vm/setup-mac.sh fix-linux testing/vm/samples
+      - run: ls -lh ~/Library/Containers/com.utmapp.UTM/Data/Documents/*.utm/Data
       - run: testing/vm/ci/follow.sh 40 desktop
       - if: always()
         run: |

@@ -98,8 +98,9 @@ files() {
 }
 
 payload() { # payload DIR LABEL OUT.iso : a CD image of DIR
-  rm -f "$3"
-  hdiutil makehybrid -quiet -iso -joliet -default-volume-name "$2" -o "$3" "$1"
+  rm -f "$3" "$3.iso"
+  hdiutil makehybrid -quiet -iso -joliet -default-volume-name "$2" -o "$3.iso" "$1"
+  mv "$3.iso" "$3"
 }
 
 taken() { osascript -e 'on run argv' -e 'tell application "UTM" to return exists virtual machine named (item 1 of argv)' -e 'end run' "$1"; }
@@ -115,7 +116,7 @@ linux_disc() { # the setup disc: what to install, Still, and the photos
   cp "$here/linux/user-data" "$here/linux/meta-data" "$stage/"
   cp "$deb" "$stage/still.deb"
   "$here/pick-photos.sh" "$1" "$stage/photos.tar"
-  payload "$stage" CIDATA "$work/still-linux.iso"; rm -rf "$stage"
+  payload "$stage" CIDATA "$work/still-linux.img"; rm -rf "$stage"
 }
 
 linux() {
@@ -124,18 +125,18 @@ linux() {
   [ "$(taken "$name")" = false ] || { echo "UTM already has a VM called $name"; exit 1; }
   image=$(ubuntu_image); linux_disc "$photos"
   cp "$image" "$work/ubuntu.qcow2"
-  osascript - "$name" "$qemu" "$vm_ram" "$vm_cpus" "$work/ubuntu.qcow2" "$work/still-linux.iso" "$hv" "$disc" <<'A'
+  osascript - "$name" "$qemu" "$vm_ram" "$vm_cpus" "$work/ubuntu.qcow2" "$work/still-linux.img" "$hv" "$disc" <<'A'
 on run argv
   set {vmName, cpu, ram, cores, disk, seed, hv, disc} to argv
 
   with timeout of 600 seconds
     tell application "UTM"
       if disc is "USB" then
-        set discPort to USB
+        set seedDrive to {removable:true, interface:USB, source:(POSIX file seed)}
       else
-        set discPort to VirtIO
+        set seedDrive to {interface:VirtIO, source:(POSIX file seed), raw:true}
       end if
-      set vm to make new virtual machine with properties {backend:qemu, configuration:{name:vmName, architecture:cpu, memory:(ram as integer), cpu cores:(cores as integer), uefi:true, hypervisor:(hv is "true"), drives:{{interface:VirtIO, source:(POSIX file disk)}, {removable:true, interface:discPort, source:(POSIX file seed)}}, displays:{{hardware:"virtio-gpu-pci", dynamic resolution:true}}, network interfaces:{{mode:emulated}}, sound devices:{{hardware:"intel-hda"}}}}
+      set vm to make new virtual machine with properties {backend:qemu, configuration:{name:vmName, architecture:cpu, memory:(ram as integer), cpu cores:(cores as integer), uefi:true, hypervisor:(hv is "true"), drives:{{interface:VirtIO, source:(POSIX file disk)}, seedDrive}, displays:{{hardware:"virtio-gpu-pci", dynamic resolution:true}}, network interfaces:{{mode:emulated}}, sound devices:{{hardware:"intel-hda"}}}}
       set config to configuration of vm
       set allDrives to drives of config
       set item 1 of allDrives to (item 1 of allDrives) & {guest size:40960}
@@ -156,7 +157,7 @@ fix_linux() { # for a Linux VM made while its setup disc was on USB, which Ubunt
   ready_utm
   /Applications/UTM.app/Contents/MacOS/utmctl stop "Still on Linux" --kill 2>/dev/null || true
   linux_disc "$photos"
-  osascript - "Still on Linux" "$work/still-linux.iso" <<'A'
+  osascript - "Still on Linux" "$work/still-linux.img" <<'A'
 on run argv
   with timeout of 300 seconds
     tell application "UTM"
@@ -169,20 +170,15 @@ on run argv
         end repeat
       end if
       set config to configuration of vm
-      set allDrives to drives of config
-      repeat with i from 1 to count of allDrives
-        if removable of item i of allDrives then
-          set item i of allDrives to {interface:VirtIO, source:(POSIX file (item 2 of argv))} & (item i of allDrives)
-        end if
-      end repeat
-      set drives of config to allDrives
+      -- Keep the system disk, and put the setup disc beside it as a second fixed disk.
+      set drives of config to {item 1 of (drives of config), {interface:VirtIO, source:(POSIX file (item 2 of argv)), raw:true}}
       update configuration of vm with config
       start vm
     end tell
   end timeout
 end run
 A
-  echo "The setup disc is on VirtIO now. The VM is setting itself up: progress shows in its window."
+  echo "The VM has its setup disc now. It is setting itself up: progress shows in its window."
 }
 
 windows() {
