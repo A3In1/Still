@@ -51,13 +51,11 @@ The Command Deck server has Node but **no Rust toolchain**. On the server, run `
 
 | Workflow | Runs on | What it does |
 |---|---|---|
-| `frontend-tests.yml` | PRs, pushes to `main` | Ubuntu: `npm ci`, `npm run check`, `npm test`. |
-| `ci.yml` *(arrives with PR #7)* | PRs, pushes to `main` | `npm run check` + `cargo test` on macOS, Windows and Ubuntu, plus `npm test` on Ubuntu only. It replaces `frontend-tests.yml`. |
+| `ci.yml` | PRs, pushes to `main` | `npm run check` + `cargo test` on macOS, Windows and Ubuntu, plus `npm test` on Ubuntu only. |
 | `pages.yml` | pushes to `main` that touch `site/**` | Deploys `site/` to GitHub Pages. |
 | `release.yml` | `v*` tags | `tauri-action` builds a **draft** release with signed updater files and `latest.json`. |
 
 - `npm test` runs on Linux only. The privacy test hashes inline scripts byte for byte, and Windows checkouts use CRLF.
-- Until PR #7 merges, `main` supports macOS only. Rust test failures on Linux or Windows against `main` are expected.
 - Branch protection will require `check (macos-latest)`, `check (windows-latest)` and `check (ubuntu-24.04)`.
 
 ## Releasing
@@ -68,7 +66,7 @@ git push --follow-tags                           # release.yml builds a draft re
 gh release edit vX.Y.Z --draft=false --latest    # publishing makes the site and in-app updater pick it up
 ```
 
-The in-app updater reads `https://github.com/A3In1/Still/releases/latest/download/latest.json` (`src-tauri/tauri.conf.json`). A broken or incomplete `latest.json` leaves every user on the old version. Check the draft's assets before you publish. Once there are several release platforms (PR #7), the release jobs must run with `max-parallel: 1`. Otherwise parallel jobs overwrite each other's `latest.json` and platforms drop out of it. PR #7's `release.yml` does not set this yet.
+The in-app updater reads `https://github.com/A3In1/Still/releases/latest/download/latest.json` (`src-tauri/tauri.conf.json`). A broken or incomplete `latest.json` leaves every user on the old version. Check the draft's assets before you publish. With several release platforms, the release jobs must run with `max-parallel: 1` (as `release.yml` does). Otherwise parallel jobs overwrite each other's `latest.json` and platforms drop out of it.
 
 Releases, tags and `release.yml` are `one-way` changes. Only the owner merges or triggers them.
 
@@ -80,7 +78,7 @@ Releases, tags and `release.yml` are `one-way` changes. Only the owner merges or
 
 ### Paths in the catalog (cross-platform rule)
 
-The catalog stores paths as UTF-8 strings with `/` separators on every OS. SQL and the UI join and split paths on `/`. **Every path that is stored, compared or returned to the UI goes through the `paths` module** (`src-tauri/src/paths.rs`, added in PR #7):
+The catalog stores paths as UTF-8 strings with `/` separators on every OS. SQL and the UI join and split paths on `/`. **Every path that is stored, compared or returned to the UI goes through the `paths` module** (`src-tauri/src/paths.rs`):
 
 - `paths::canonicalize` instead of `std::fs::canonicalize`. It uses `dunce`, so there is no Windows `\\?\` prefix.
 - `paths::text` to turn a `Path` into the catalog string (it errors on non-UTF-8 paths).
@@ -91,8 +89,8 @@ The decision log calls this rule "`paths::key`". The functions above are what th
 ### Platform-specific code
 
 - **macOS only:** `media/native.m` (ImageIO decode, AVFoundation video frames and metadata, Vision) and the frameworks linked in `build.rs`; CoreML in `ml/mod.rs` (`ort` CoreML execution provider; face vectors made on CoreML carry a `-coreml` version and never mix with CPU vectors); Finder-lock and QoS checks in `edit.rs` and `media/cache.rs`. Guard each one with `#[cfg(target_os = "macos")]`, and give a `#[cfg(not(target_os = "macos"))]` fallback where other platforms need one.
-- **Windows and Linux:** ONNX runs on the CPU. Video thumbnails fall back to `ffmpeg` when it is installed. Platform shims for these systems arrive in PR #7 (`media/system.rs`).
-- On the UI side, platform checks go in `src/lib/platform.ts` (PR #7).
+- **Windows and Linux:** ONNX runs on the CPU. Video thumbnails fall back to `ffmpeg` when it is installed. Their decoders for HEIC, AVIF, RAW and JXL are in `media/system.rs` (WIC on Windows; libheif and LibRaw loaded at run time on Linux).
+- On the UI side, platform checks go in `src/lib/platform.ts`.
 
 ### Users' original files
 

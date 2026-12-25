@@ -4581,10 +4581,13 @@ dependencies = [
  "base64 0.23.1",
  "cc",
  "chrono",
+ "dunce",
  "flate2",
  "hdbscan-rs",
  "image",
  "kamadak-exif",
+ "libc",
+ "libloading",
  "little_exif",
  "ndarray 0.16.1",
  "notify",
@@ -4601,6 +4604,8 @@ dependencies = [
  "thumbhash",
  "urlencoding",
  "webp",
+ "windows 0.61.3",
+ "windows-sys 0.61.2",
  "xxhash-rust",
 ]
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { revealLabel } from '$lib/platform';
   import { onDestroy, tick } from 'svelte';
   import { fade, scale } from 'svelte/transition';
   import { cubicOut } from 'svelte/easing';
@@ -329,7 +330,7 @@
           <div class="more-menu" role="menu" aria-label="More options" tabindex="-1" bind:this={menu} on:keydown={menuKeys}>
             <button role="menuitem" tabindex="-1" on:click={() => menuAction(() => (slideshow = true))}>Slideshow<kbd>S</kbd></button>
             <button role="menuitem" tabindex="-1" on:click={() => menuAction(() => (exporting = true))}>Export…</button>
-            <button role="menuitem" tabindex="-1" on:click={() => menuAction(() => void revealItemInDir(photo.path))}>Show in Finder</button>
+            <button role="menuitem" tabindex="-1" on:click={() => menuAction(() => void revealItemInDir(photo.path))}>{revealLabel}</button>
           </div>
         {/if}
       </div>

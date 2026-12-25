@@ -248,6 +248,11 @@ pub(crate) fn replace_atomically(target: &Path, bytes: &[u8], mtime_from: Option
     if std::fs::metadata(target).is_ok_and(|m| std::os::macos::fs::MetadataExt::st_flags(&m) & 0x2_0002 != 0) {
         return Err("File is locked in Finder".into());
     }
+    // A read-only file's copy would be read-only too, and Windows refuses to replace it.
+    #[cfg(windows)]
+    if std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly()) {
+        return Err("File is read-only".into());
+    }
     let result = (|| -> Result<()> {
         // Start from a copy (APFS clone or fcopyfile) so the original's permissions and extended
         // attributes (Finder tags, comments, com.apple.*) survive; truncating keeps both.
@@ -568,6 +573,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// Finder tags, comments and the Finder lock are macOS features (`xattr`, `chflags`).
+    #[cfg(target_os = "macos")]
     #[test]
     fn replace_keeps_mode_and_xattrs() {
         use std::os::unix::fs::PermissionsExt;
@@ -590,6 +597,47 @@ mod tests {
         chflags("nouchg");
         assert!(!dir.join(".a.jpg.still-part").exists());
         // A target that does not exist yet (exports) is simply created.
+        replace_atomically(&dir.join("b.jpg"), b"b", None).unwrap();
+        assert_eq!(std::fs::read(dir.join("b.jpg")).unwrap(), b"b");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// What holds on every OS: the bytes are replaced, the mtime is just after the source's, no
+    /// temp file is left and a new target is created. Unix keeps the mode; Windows refuses a
+    /// read-only original instead of failing halfway.
+    #[test]
+    fn replace_atomically_on_every_os() {
+        let dir = std::env::temp_dir().join(format!("still-replace-any-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.jpg");
+        std::fs::write(&path, b"old bytes").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        }
+        let before = std::fs::metadata(&path).unwrap().modified().unwrap();
+        replace_atomically(&path, b"new", Some(&path)).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let after = std::fs::metadata(&path).unwrap();
+        assert!(after.modified().unwrap() > before, "the edit is newer than the original");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(after.permissions().mode() & 0o777, 0o640);
+        }
+        #[cfg(windows)]
+        {
+            let mut readonly = after.permissions();
+            readonly.set_readonly(true);
+            std::fs::set_permissions(&path, readonly.clone()).unwrap();
+            assert_eq!(replace_atomically(&path, b"x", None), Err("File is read-only".into()));
+            assert_eq!(std::fs::read(&path).unwrap(), b"new", "a refused edit leaves the original alone");
+            readonly.set_readonly(false);
+            std::fs::set_permissions(&path, readonly).unwrap();
+        }
+        assert!(!dir.join(".a.jpg.still-part").exists());
         replace_atomically(&dir.join("b.jpg"), b"b", None).unwrap();
         assert_eq!(std::fs::read(dir.join("b.jpg")).unwrap(), b"b");
         let _ = std::fs::remove_dir_all(&dir);
