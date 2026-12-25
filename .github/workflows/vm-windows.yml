@@ -1,0 +1,41 @@
+name: Windows VM first sign-in
+
+# Runs the script the Windows VM runs at its first sign-in, on GitHub's own Windows 11 and Server.
+on:
+  push:
+    branches: [vm-testing]
+    paths: ['.github/workflows/vm-windows.yml', 'testing/vm/windows/**']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  first-sign-in:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-11-arm, name: windows-arm64 }
+          - { runner: windows-latest, name: windows-x64 }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v7
+      - shell: bash
+        run: |
+          gh run download 51749891878 -n still-${{ matrix.name }} -D dl
+          mkdir cd && cp dl/*setup.exe cd/still-setup.exe 2>/dev/null || cp "$(find dl -name '*setup.exe' | head -1)" cd/still-setup.exe
+          cp testing/vm/windows/setup-still.ps1 cd/
+          tar -cf cd/photos.tar -C testing/vm/samples .
+      - shell: cmd
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File cd\setup-still.ps1
+      - shell: powershell
+        run: |
+          Get-Content "$env:PUBLIC\still-setup.log"
+          Get-Process Still | Format-Table Name, Id, MainWindowTitle
+          Get-ChildItem ([Environment]::GetFolderPath('MyPictures')) -Recurse | Format-Table FullName, Length
+          Get-ChildItem ([Environment]::GetFolderPath('Startup')), ([Environment]::GetFolderPath('Desktop')) | Format-Table FullName
+          $env:Path = [Environment]::GetEnvironmentVariable('Path','User') + ';' + $env:Path; Get-Command ffmpeg, ffprobe -ErrorAction SilentlyContinue | Format-Table Source

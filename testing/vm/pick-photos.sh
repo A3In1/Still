@@ -20,8 +20,9 @@ copy() { # copy FILE : keeps dates; a second file of the same name gets a number
 
 portrait=0 landscape=0
 while IFS= read -r f; do
-  # Spotlight's kMDItemOrientation: 1 is portrait, 0 is landscape.
-  if [ "$(mdls -raw -name kMDItemOrientation "$f" 2>/dev/null)" = 1 ]; then
+  # Spotlight's kMDItemOrientation: 1 is portrait, 0 is landscape, "(null)" when not indexed.
+  turned=$(mdls -raw -name kMDItemOrientation "$f" 2>/dev/null || true)
+  if [ "$turned" = 1 ] || { [ "$turned" != 0 ] && [ $portrait -lt 15 ]; }; then
     [ $portrait -lt 15 ] || continue; portrait=$((portrait + 1))
   else
     [ $landscape -lt 10 ] || continue; landscape=$((landscape + 1))
@@ -43,5 +44,5 @@ while IFS= read -r f; do
 done < <(newest mov mp4)
 
 COPYFILE_DISABLE=1 tar --no-xattrs -cf "$out" -C "$stage" .
-echo "HEIC portrait: $portrait, other HEIC: $landscape, videos: $videos, files in all: $(find "$stage" -type f | wc -l | tr -d ' '), size: $(du -h "$out" | cut -f1)"
+echo "HEIC portrait (or unknown): $portrait, landscape HEIC: $landscape, videos: $videos, files in all: $(find "$stage" -type f | wc -l | tr -d ' '), size: $(du -h "$out" | cut -f1)"
 [ $((portrait + landscape)) -gt 0 ] || echo "No HEIC photos in $from; pick a folder with iPhone photos to test those."
