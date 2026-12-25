@@ -5,7 +5,7 @@
 #   setup-mac.sh utm                            install the VM app (UTM)
 #   setup-mac.sh files                          download the installers, Ubuntu and the guest tools
 #   setup-mac.sh linux   PHOTO_FOLDER           build and start the Linux VM
-#   setup-mac.sh fix-linux                      repair a Linux VM that stopped at "ubuntu login:"
+#   setup-mac.sh fix-linux PHOTO_FOLDER         repair a Linux VM that stopped at "ubuntu login:"
 #   setup-mac.sh windows PHOTO_FOLDER [ISO]     build and start the Windows VM
 #
 # Everything it makes goes in ~/still-vms and in UTM. PHOTO_FOLDER is only read, never changed.
@@ -110,16 +110,19 @@ ready_utm() {
   osascript -e 'with timeout of 300 seconds' -e 'tell application "UTM" to get UTM version' -e 'end timeout'
 }
 
-linux() {
-  local photos=${1:?which photo folder?} name="Still on Linux" deb image stage
-  mkdir -p "$work/files"; ready_utm
-  [ "$(taken "$name")" = false ] || { echo "UTM already has a VM called $name"; exit 1; }
-  deb=$(installer linux); image=$(ubuntu_image)
-  stage=$(mktemp -d)
+linux_disc() { # the setup disc: what to install, Still, and the photos
+  local deb stage; deb=$(installer linux); stage=$(mktemp -d)
   cp "$here/linux/user-data" "$here/linux/meta-data" "$stage/"
   cp "$deb" "$stage/still.deb"
-  "$here/pick-photos.sh" "$photos" "$stage/photos.tar"
+  "$here/pick-photos.sh" "$1" "$stage/photos.tar"
   payload "$stage" CIDATA "$work/still-linux.iso"; rm -rf "$stage"
+}
+
+linux() {
+  local photos=${1:?which photo folder?} name="Still on Linux" image
+  mkdir -p "$work/files"; ready_utm
+  [ "$(taken "$name")" = false ] || { echo "UTM already has a VM called $name"; exit 1; }
+  image=$(ubuntu_image); linux_disc "$photos"
   cp "$image" "$work/ubuntu.qcow2"
   osascript - "$name" "$qemu" "$vm_ram" "$vm_cpus" "$work/ubuntu.qcow2" "$work/still-linux.iso" "$hv" "$disc" <<'A'
 on run argv
@@ -149,8 +152,11 @@ A
 }
 
 fix_linux() { # for a Linux VM made while its setup disc was on USB, which Ubuntu can miss at start
+  local photos=${1:?which photo folder?}
   ready_utm
-  osascript - "Still on Linux" <<'A'
+  /Applications/UTM.app/Contents/MacOS/utmctl stop "Still on Linux" --kill 2>/dev/null || true
+  linux_disc "$photos"
+  osascript - "Still on Linux" "$work/still-linux.iso" <<'A'
 on run argv
   with timeout of 300 seconds
     tell application "UTM"
@@ -165,7 +171,9 @@ on run argv
       set config to configuration of vm
       set allDrives to drives of config
       repeat with i from 1 to count of allDrives
-        if removable of item i of allDrives then set interface of item i of allDrives to VirtIO
+        if removable of item i of allDrives then
+          set item i of allDrives to {interface:VirtIO, source:(POSIX file (item 2 of argv))} & (item i of allDrives)
+        end if
       end repeat
       set drives of config to allDrives
       update configuration of vm with config
@@ -214,7 +222,7 @@ A
 
 case "${1:-}" in
   check | utm | files) "$1" ;;
-  fix-linux) fix_linux ;;
+  fix-linux) fix_linux "${2:-}" ;;
   linux | windows) cmd=$1; shift; "$cmd" "$@" ;;
   *) sed -n '2,12p' "$0"; exit 1 ;;
 esac

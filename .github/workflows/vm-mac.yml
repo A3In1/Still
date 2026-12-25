@@ -31,7 +31,7 @@ jobs:
       - run: testing/vm/ci/allow.sh
       - run: testing/vm/setup-mac.sh linux testing/vm/samples
       - run: testing/vm/ci/follow.sh 6 usb
-      - run: testing/vm/setup-mac.sh fix-linux
+      - run: testing/vm/setup-mac.sh fix-linux testing/vm/samples
       - run: testing/vm/ci/follow.sh 9 virtio
   # The whole way to the desktop, on an Intel Mac that has a hypervisor.
   intel-desktop:
