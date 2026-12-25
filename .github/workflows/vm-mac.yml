@@ -19,7 +19,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - run: |
-          sw_vers; uname -m; sysctl kern.hv_support hw.memsize hw.ncpu; df -h /; which python3 qemu-img
+          sw_vers; uname -m; sysctl kern.hv_support hw.memsize hw.ncpu; df -h /; which python3
           brew install --cask utm 2>&1 | tail -5
           /Applications/UTM.app/Contents/MacOS/utmctl version || true
           du -sh /Applications/UTM.app; ls /Applications/UTM.app/Contents /Applications/UTM.app/Contents/Frameworks | head -80
