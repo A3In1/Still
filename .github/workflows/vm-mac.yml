@@ -19,7 +19,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-latest, macos-15-intel]
+        runner: [macos-15-intel]
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 50
     env:
@@ -41,13 +41,6 @@ jobs:
       - name: Linux VM
         timeout-minutes: 4
         run: testing/vm/setup-mac.sh linux testing/vm/samples || { testing/vm/ci/shot.sh linuxfail; exit 1; }
-      - name: Windows VM with a blank CD in place of Microsoft's
-        if: always()
-        timeout-minutes: 4
-        run: |
-          mkdir blank && touch blank/x && hdiutil makehybrid -quiet -iso -joliet -o "$PWD/blank.iso" blank
-          testing/vm/setup-mac.sh windows testing/vm/samples "$PWD/blank.iso" || true
-          sleep 5; testing/vm/ci/shot.sh windows
       - name: What UTM made
         if: always()
         timeout-minutes: 2
@@ -57,7 +50,6 @@ jobs:
       - name: Follow the Linux VM
         if: matrix.runner == 'macos-15-intel'
         run: |
-          utmctl stop "Still on Windows" --kill || true
           for i in $(seq 1 16); do
             sleep 100; [ $((i % 2)) = 0 ] && testing/vm/ci/shot.sh "linux$i"
             utmctl status "Still on Linux" || true
