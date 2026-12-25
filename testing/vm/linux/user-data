@@ -23,7 +23,7 @@ write_files:
     content: |
       #!/bin/bash
       set -eux
-      mkdir -p /run/still && mount -o ro /dev/disk/by-label/CIDATA /run/still
+      mkdir -p /run/still && mount -o ro "$(blkid -L CIDATA || blkid -L cidata)" /run/still
       cp /run/still/still.deb /tmp/still.deb
       apt-get install -y /tmp/still.deb          # brings ffmpeg, libheif and LibRaw with it
       home=/home/still

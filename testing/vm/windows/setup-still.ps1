@@ -36,7 +36,9 @@ if ($tools) {
 }
 
 # Videos need ffmpeg on PATH. No agreement is accepted here; if winget asks for one this step is skipped.
-foreach ($try in 1..12) { if (Test-Connection -Quiet -Count 1 -ComputerName github.com) { break }; Start-Sleep 5 }
+foreach ($try in 1..12) {
+    try { $tcp = New-Object Net.Sockets.TcpClient('github.com', 443); $tcp.Close(); break } catch { Start-Sleep 5 }
+}
 if (Get-Command winget -ErrorAction SilentlyContinue) {
     winget install --id Gyan.FFmpeg --exact --source winget --silent --disable-interactivity
     "ffmpeg: winget finished with $LASTEXITCODE"

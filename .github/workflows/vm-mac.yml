@@ -1,5 +1,6 @@
 name: VM setup on a Mac
 
+# Rehearses testing/vm/setup-mac.sh on GitHub's Macs. The Intel one can really run the Linux VM.
 on:
   push:
     branches: [vm-testing]
@@ -7,28 +8,60 @@ on:
 
 permissions:
   contents: read
+  actions: read
+
+concurrency:
+  group: vm-mac
+  cancel-in-progress: true
 
 jobs:
-  probe:
+  rehearse:
     strategy:
       fail-fast: false
       matrix:
         runner: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 15
+    timeout-minutes: 50
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STILL_VMS: /Users/runner/still-vms
     steps:
       - uses: actions/checkout@v7
-      - run: brew install --cask utm 2>&1 | tail -5
-      - run: |
-          sdef /Applications/UTM.app > utm.sdef && python3 testing/vm/ci/sdef.py utm.sdef
-          ls /Applications/UTM.app/Contents/MacOS; spctl -a -vv /Applications/UTM.app 2>&1 || true
-          xattr -l /Applications/UTM.app | cut -c1-200 || true
-      - run: |
-          xattr -dr com.apple.quarantine /Applications/UTM.app || true
-          open -a UTM; sleep 20; testing/vm/ci/shot.sh open
-          pgrep -lf UTM || true
-      - timeout-minutes: 3
+      - run: testing/vm/setup-mac.sh check
+      - run: testing/vm/setup-mac.sh utm
+      - run: testing/vm/setup-mac.sh files
+      - name: Let this terminal control UTM
         run: |
-          osascript -e 'with timeout of 40 seconds' -e 'tell application "UTM" to get name of every virtual machine' -e 'end timeout' || true
-          testing/vm/ci/shot.sh event
-          find ~/Library/Containers/com.utmapp.UTM ~/Library/Group\ Containers -maxdepth 4 2>/dev/null | head -40
+          xattr -dr com.apple.quarantine /Applications/UTM.app || true
+          open -a UTM; sleep 10
+          (osascript -e 'with timeout of 60 seconds' -e 'tell application "UTM" to get UTM version' -e 'end timeout' || true) &
+          sleep 6
+          osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' || true
+          wait; testing/vm/ci/shot.sh allowed
+      - name: Linux VM
+        timeout-minutes: 4
+        run: testing/vm/setup-mac.sh linux testing/vm/samples || { testing/vm/ci/shot.sh linuxfail; exit 1; }
+      - name: Windows VM with a blank CD in place of Microsoft's
+        if: always()
+        timeout-minutes: 4
+        run: |
+          mkdir blank && touch blank/x && hdiutil makehybrid -quiet -iso -joliet -o "$PWD/blank.iso" blank
+          testing/vm/setup-mac.sh windows testing/vm/samples "$PWD/blank.iso" || true
+          sleep 5; testing/vm/ci/shot.sh windows
+      - name: What UTM made
+        if: always()
+        timeout-minutes: 2
+        run: |
+          utmctl list || true
+          for c in ~/Library/Containers/com.utmapp.UTM/Data/Documents/*.utm; do echo "== $c"; plutil -convert xml1 -o - "$c/config.plist"; ls -lh "$c/Data"; done
+      - name: Follow the Linux VM
+        if: matrix.runner == 'macos-15-intel'
+        run: |
+          utmctl stop "Still on Windows" --kill || true
+          for i in $(seq 1 16); do
+            sleep 100; [ $((i % 3)) = 0 ] && testing/vm/ci/shot.sh "linux$i"
+            utmctl status "Still on Linux" || true
+            if utmctl exec "Still on Linux" --cmd /usr/bin/pgrep -x Still 2>/dev/null | grep -q '[0-9]'; then echo STILL_OPEN; break; fi
+          done
+          sleep 30; testing/vm/ci/shot.sh final
+          utmctl exec "Still on Linux" --cmd /bin/bash -c 'tail -25 /var/log/still-setup.log; ls -la /home/still/Pictures/Camera; pgrep -a Still; df -h /; cloud-init status --long' || true
