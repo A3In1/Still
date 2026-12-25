@@ -97,7 +97,7 @@ payload() { # payload DIR LABEL OUT.iso : a CD image of DIR
 taken() { osascript -e 'on run argv' -e 'tell application "UTM" to return exists virtual machine named (item 1 of argv)' -e 'end run' "$1"; }
 
 ready_utm() {
-  open -g -a UTM; sleep 3
+  open -g /Applications/UTM.app; sleep 5
   # The first call makes macOS ask whether this terminal may control UTM.
   osascript -e 'with timeout of 300 seconds' -e 'tell application "UTM" to get UTM version' -e 'end timeout'
 }
@@ -121,9 +121,7 @@ on run argv
       set vm to make new virtual machine with properties {backend:qemu, configuration:{name:vmName, architecture:cpu, memory:(ram as integer), cpu cores:(cores as integer), uefi:true, hypervisor:true, drives:{{interface:VirtIO, source:(POSIX file disk)}, {removable:true, interface:USB, source:(POSIX file seed)}}, displays:{{hardware:"virtio-gpu-pci", dynamic resolution:true}}, network interfaces:{{mode:emulated}}, sound devices:{{hardware:"intel-hda"}}}}
       set config to configuration of vm
       set allDrives to drives of config
-      set systemDrive to item 1 of allDrives
-      set guest size of systemDrive to 40960
-      set item 1 of allDrives to systemDrive
+      set item 1 of allDrives to (item 1 of allDrives) & {guest size:40960}
       set drives of config to allDrives
       update configuration of vm with config
       start vm
