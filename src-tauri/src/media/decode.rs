@@ -25,7 +25,7 @@ fn raw_extension(path: &Path) -> bool {
         .unwrap_or(false)
 }
 pub fn sniff(path: &Path) -> Kind {
-    let mut bytes = [0u8; 64];
+    let mut bytes = [0u8; 512];
     let n = std::fs::File::open(path)
         .and_then(|mut f| f.read(&mut bytes))
         .unwrap_or(0);
@@ -45,21 +45,21 @@ pub fn sniff(path: &Path) -> Kind {
     {
         Kind::Raw
     } else if b.get(4..8) == Some(b"ftyp") {
-        if b.get(8..12) == Some(b"crx ") {
+        // Brands: the major brand at 8..12, then the compatible brands from 16 to the box end.
+        let size = b.get(0..4).map(|s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]) as usize);
+        let end = size.filter(|size| *size >= 16).map_or(b.len(), |size| size.min(b.len()));
+        let brands: Vec<&[u8]> = std::iter::once(&b[8..end.min(12)])
+            .chain(b.get(16..end).unwrap_or(&[]).chunks_exact(4))
+            .collect();
+        let has = |wanted: &[&[u8]]| brands.iter().any(|brand| wanted.contains(brand));
+        if brands[0] == b"crx " {
             Kind::Raw
-        } else if b.windows(4).any(|s| s == b"avif" || s == b"avis") {
+        } else if has(&[b"avif", b"avis"]) {
             Kind::Avif
-        } else if b.windows(4).any(|s| {
-            [
-                b"heic".as_slice(),
-                b"heix",
-                b"hevc",
-                b"hevx",
-                b"mif1",
-                b"msf1",
-            ]
-            .contains(&s)
-        }) {
+        } else if has(&[
+            b"heic", b"heix", b"hevc", b"hevx", b"heim", b"heis", b"hevm", b"hevs", b"heif", b"mif1",
+            b"msf1",
+        ]) {
             Kind::Heif
         } else {
             Kind::Video
@@ -113,7 +113,6 @@ pub fn open_oriented(
     edge: Option<u32>,
 ) -> Result<image::DynamicImage, image::ImageError> {
     let _span = super::perf::Span::new("decode");
-    use image::ImageDecoder;
     // Reduced-size previews use ImageIO for every still format. Keep the full-size
     // JPEG face/crop path unchanged so stored oriented coordinates retain their contract.
     #[cfg(target_os = "macos")]
@@ -144,14 +143,32 @@ pub fn open_oriented(
     // on Linux). When those cannot read the file, the embedded preview and image crate below
     // still get their turn.
     #[cfg(not(target_os = "macos"))]
+    let mut system_error = None;
+    #[cfg(not(target_os = "macos"))]
     {
         let kind = sniff(path);
         if matches!(kind, Kind::Heif | Kind::Avif | Kind::Raw | Kind::Jxl) {
-            if let Ok(image) = super::system::decode(path, kind, edge) {
-                return Ok(image);
+            match super::system::decode(path, kind, edge) {
+                Ok(image) => return Ok(image),
+                Err(reason) => system_error = Some(reason),
             }
         }
     }
+    let fallback = open_with_image_crate(path, edge);
+    // The image crate cannot read these formats, so its "unsupported format" error hides the
+    // real cause (libheif missing, no HEVC codec, a damaged file). Report the system codec's.
+    #[cfg(not(target_os = "macos"))]
+    if let (Err(_), Some(reason)) = (&fallback, system_error) {
+        return Err(image::ImageError::IoError(std::io::Error::other(reason)));
+    }
+    fallback
+}
+
+fn open_with_image_crate(
+    path: &Path,
+    edge: Option<u32>,
+) -> Result<image::DynamicImage, image::ImageError> {
+    use image::ImageDecoder;
     if let Some(edge) = edge.filter(|edge| *edge <= 512) {
         if let Some(image) = embedded_thumbnail(path, edge) {
             return Ok(image);
@@ -199,4 +216,67 @@ fn embedded_thumbnail(path: &Path, edge: u32) -> Option<image::DynamicImage> {
         image.apply_orientation(orientation);
     }
     Some(image.thumbnail(edge, edge))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ftyp(major: &[u8; 4], compatible: &[&[u8; 4]]) -> Vec<u8> {
+        let size = 16 + 4 * compatible.len();
+        let mut bytes = (size as u32).to_be_bytes().to_vec();
+        bytes.extend_from_slice(b"ftyp");
+        bytes.extend_from_slice(major);
+        bytes.extend_from_slice(&[0; 4]);
+        for brand in compatible {
+            bytes.extend_from_slice(*brand);
+        }
+        bytes.extend_from_slice(&[0; 64]);
+        bytes
+    }
+
+    fn sniff_bytes(name: &str, bytes: &[u8]) -> Kind {
+        let path = std::env::temp_dir().join(format!("still-sniff-{}-{name}", std::process::id()));
+        std::fs::write(&path, bytes).unwrap();
+        let kind = sniff(&path);
+        let _ = std::fs::remove_file(&path);
+        kind
+    }
+
+    #[test]
+    fn iphone_heic_is_heif() {
+        assert_eq!(sniff_bytes("iphone.heic", &ftyp(b"heic", &[b"mif1", b"heic"])), Kind::Heif);
+    }
+
+    #[test]
+    fn heif_major_brand_is_heif_not_video() {
+        assert_eq!(sniff_bytes("heif-major.heic", &ftyp(b"heif", &[b"miaf"])), Kind::Heif);
+    }
+
+    #[test]
+    fn heic_listed_past_the_first_64_bytes_is_heif() {
+        let mut brands: Vec<&[u8; 4]> = vec![b"MiHB"; 14];
+        brands.push(b"heic");
+        assert_eq!(sniff_bytes("long-ftyp.heic", &ftyp(b"MiHB", &brands)), Kind::Heif);
+    }
+
+    #[test]
+    fn avif_and_quicktime_stay_what_they_were() {
+        assert_eq!(sniff_bytes("a.avif", &ftyp(b"avif", &[b"mif1", b"miaf"])), Kind::Avif);
+        assert_eq!(sniff_bytes("a.mov", &ftyp(b"qt  ", &[b"qt  "])), Kind::Video);
+        assert_eq!(sniff_bytes("a.mp4", &ftyp(b"isom", &[b"isom", b"mp42"])), Kind::Video);
+        assert_eq!(sniff_bytes("a.cr3", &ftyp(b"crx ", &[b"crx "])), Kind::Raw);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn undecodable_heic_reports_the_system_codec_error() {
+        // A HEIC header with no image data: libheif is missing or rejects it, and the user
+        // must hear that, not the image crate's "format not supported".
+        let path = std::env::temp_dir().join(format!("still-broken-{}.heic", std::process::id()));
+        std::fs::write(&path, ftyp(b"heic", &[b"mif1", b"heic"])).unwrap();
+        let error = open_oriented(&path, Some(256)).unwrap_err().to_string();
+        let _ = std::fs::remove_file(&path);
+        assert!(error.contains("libheif"), "{error}");
+    }
 }
