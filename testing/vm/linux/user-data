@@ -34,9 +34,14 @@ write_files:
     content: |
       #!/bin/bash
       set -eux
-      mkdir -p /run/still && mount -o ro "$(blkid -L CIDATA || blkid -L cidata)" /run/still
+      mkdir -p /run/still
+      mountpoint -q /run/still || mount -o ro "$(blkid -L CIDATA || blkid -L cidata)" /run/still
       cp /run/still/still.deb /tmp/still.deb
-      apt-get install -y --install-recommends /tmp/still.deb          # brings ffmpeg, libheif and LibRaw with it
+      # Brings ffmpeg, libheif and LibRaw with it. Waits out a lost internet connection.
+      for try in $(seq 20); do
+        apt-get install -y --install-recommends /tmp/still.deb && break
+        [ "$try" -lt 20 ]; sleep 30
+      done
       home=/home/still
       mkdir -p $home/Pictures/Camera $home/.config/autostart
       if [ -f /run/still/photos.tar ]; then tar -xf /run/still/photos.tar -C $home/Pictures/Camera --no-same-owner; fi
