@@ -11,36 +11,24 @@ users:
 # Shows the progress in the VM's window as well as in the log.
 output: {all: '| tee -a /var/log/cloud-init-output.log /dev/tty1'}
 package_update: true
-# Ubuntu's own desktop session without the extras (Firefox, snaps, firmware for real hardware):
-# about 250 MB to download instead of 1.6 GB. The cloud image's kernel already drives UTM's screen.
+# Ubuntu's standard small desktop, without Firefox (a slow extra download) and without firmware for
+# real hardware: about 500 MB instead of 1.6 GB. The cloud image's kernel already drives the screen.
 apt:
   conf: |
-    APT::Install-Recommends "0";
     Acquire::Retries "10";
 packages:
-  - ubuntu-session
-  - gdm3
-  - nautilus
-  - gnome-terminal
-  - gnome-control-center
-  - gnome-shell-extension-ubuntu-dock
-  - eog
-  - yaru-theme-gnome-shell
-  - yaru-theme-gtk
-  - yaru-theme-icon
-  - fonts-ubuntu
-  - fonts-noto-color-emoji
-  - dbus-user-session
-  - pipewire-pulse
-  - xdg-desktop-portal-gnome
-  - xdg-desktop-portal-gtk
-  - xdg-user-dirs-gtk
+  - ubuntu-desktop-minimal
   - spice-vdagent
   - qemu-guest-agent
   - gstreamer1.0-plugins-good
   - gstreamer1.0-plugins-bad
   - gstreamer1.0-libav
 write_files:
+  - path: /etc/apt/preferences.d/still-no-firefox
+    content: |
+      Package: firefox thunderbird
+      Pin: release *
+      Pin-Priority: -1
   - path: /usr/local/sbin/still-setup
     permissions: '0755'
     content: |

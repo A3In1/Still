@@ -11,51 +11,41 @@ permissions:
   actions: read
 
 concurrency:
-  group: vm-mac-linux
+  group: vm-mac-3
   cancel-in-progress: true
 
 jobs:
-  rehearse:
-    strategy:
-      fail-fast: false
-      matrix:
-        runner: [macos-15-intel]
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 50
+  # What an Apple silicon Mac does, slowly: GitHub's ARM Macs can't use the hypervisor. Only the
+  # first minutes matter here: does Ubuntu find its setup disc on USB, and after fix-linux?
+  arm-disc:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      GH_TOKEN: ${{ github.token }}
+      STILL_VMS: /Users/runner/still-vms
+      STILL_HYPERVISOR: 'false'
+      STILL_DISC: USB
+    steps:
+      - uses: actions/checkout@v7
+      - run: testing/vm/setup-mac.sh utm
+      - run: testing/vm/ci/allow.sh
+      - run: testing/vm/setup-mac.sh linux testing/vm/samples
+      - run: testing/vm/ci/follow.sh 6 usb
+      - run: testing/vm/setup-mac.sh fix-linux
+      - run: testing/vm/ci/follow.sh 9 virtio
+  # The whole way to the desktop, on an Intel Mac that has a hypervisor.
+  intel-desktop:
+    runs-on: macos-15-intel
+    timeout-minutes: 60
     env:
       GH_TOKEN: ${{ github.token }}
       STILL_VMS: /Users/runner/still-vms
     steps:
       - uses: actions/checkout@v7
-      - run: testing/vm/setup-mac.sh check
       - run: testing/vm/setup-mac.sh utm
-      - run: testing/vm/setup-mac.sh files
-      - name: Let this terminal control UTM
+      - run: testing/vm/ci/allow.sh
+      - run: testing/vm/setup-mac.sh linux testing/vm/samples
+      - run: testing/vm/ci/follow.sh 40 desktop
+      - if: always()
         run: |
-          xattr -dr com.apple.quarantine /Applications/UTM.app || true
-          open /Applications/UTM.app; sleep 10
-          (osascript -e 'with timeout of 60 seconds' -e 'tell application "UTM" to get UTM version' -e 'end timeout' || true) &
-          sleep 6
-          osascript -e 'tell application "System Events" to tell process "UserNotificationCenter" to click button "Allow" of window 1' || true
-          wait; testing/vm/ci/shot.sh allowed
-      - name: Linux VM
-        timeout-minutes: 4
-        run: testing/vm/setup-mac.sh linux testing/vm/samples || { testing/vm/ci/shot.sh linuxfail; exit 1; }
-      - name: What UTM made
-        if: always()
-        timeout-minutes: 2
-        run: |
-          utmctl list || true
-          for c in ~/Library/Containers/com.utmapp.UTM/Data/Documents/*.utm; do echo "== $c"; plutil -convert xml1 -o - "$c/config.plist"; ls -lh "$c/Data"; done
-      - name: Follow the Linux VM
-        if: matrix.runner == 'macos-15-intel'
-        run: |
-          tty=$(osascript -e 'tell application "UTM" to return address of serial port 1 of virtual machine named "Still on Linux"') || true
-          echo "serial: $tty"; (cat "$tty" > serial.log 2>&1 &) || true
-          for i in $(seq 1 18); do
-            sleep 100; date; tail -c 1500 serial.log | tr -d '\r' | tail -6 || true; [ $((i % 2)) = 0 ] && testing/vm/ci/shot.sh "linux$i"
-            utmctl status "Still on Linux" || true
-            if utmctl exec "Still on Linux" --cmd /usr/bin/pgrep -x Still 2>/dev/null | grep -q '[0-9]'; then echo STILL_OPEN; break; fi
-          done
-          sleep 30; testing/vm/ci/shot.sh final
-          utmctl exec "Still on Linux" --cmd /bin/bash -c 'tail -25 /var/log/still-setup.log; ls -la /home/still/Pictures/Camera; pgrep -a Still; df -h /; cloud-init status --long' || true
+          utmctl exec "Still on Linux" --cmd /bin/bash -c 'tail -25 /var/log/still-setup.log; ls -la /home/still/Pictures/Camera; pgrep -a Still; df -h /; cloud-init status --long; journalctl --user -M still@ -b | grep -i "signal 11"' || true

@@ -5,6 +5,7 @@
 #   setup-mac.sh utm                            install the VM app (UTM)
 #   setup-mac.sh files                          download the installers, Ubuntu and the guest tools
 #   setup-mac.sh linux   PHOTO_FOLDER           build and start the Linux VM
+#   setup-mac.sh fix-linux                      repair a Linux VM that stopped at "ubuntu login:"
 #   setup-mac.sh windows PHOTO_FOLDER [ISO]     build and start the Windows VM
 #
 # Everything it makes goes in ~/still-vms and in UTM. PHOTO_FOLDER is only read, never changed.
@@ -23,6 +24,7 @@ fi
 gb() { echo $(($1 / 1073741824)); }
 ram=$(gb "$(sysctl -n hw.memsize)")
 if [ "$ram" -ge 32 ]; then vm_ram=8192; elif [ "$ram" -ge 16 ]; then vm_ram=6144; else vm_ram=4096; fi
+hv=${STILL_HYPERVISOR:-true} disc=${STILL_DISC:-VirtIO} # only the rehearsal changes these
 vm_cpus=$(($(sysctl -n hw.ncpu) / 2)); [ "$vm_cpus" -ge 2 ] || vm_cpus=2
 
 check() {
@@ -119,12 +121,18 @@ linux() {
   "$here/pick-photos.sh" "$photos" "$stage/photos.tar"
   payload "$stage" CIDATA "$work/still-linux.iso"; rm -rf "$stage"
   cp "$image" "$work/ubuntu.qcow2"
-  osascript - "$name" "$qemu" "$vm_ram" "$vm_cpus" "$work/ubuntu.qcow2" "$work/still-linux.iso" <<'A'
+  osascript - "$name" "$qemu" "$vm_ram" "$vm_cpus" "$work/ubuntu.qcow2" "$work/still-linux.iso" "$hv" "$disc" <<'A'
 on run argv
-  set {vmName, cpu, ram, cores, disk, seed} to argv
+  set {vmName, cpu, ram, cores, disk, seed, hv, disc} to argv
+
   with timeout of 600 seconds
     tell application "UTM"
-      set vm to make new virtual machine with properties {backend:qemu, configuration:{name:vmName, architecture:cpu, memory:(ram as integer), cpu cores:(cores as integer), uefi:true, hypervisor:true, drives:{{interface:VirtIO, source:(POSIX file disk)}, {removable:true, interface:USB, source:(POSIX file seed)}}, displays:{{hardware:"virtio-gpu-pci", dynamic resolution:true}}, network interfaces:{{mode:emulated}}, sound devices:{{hardware:"intel-hda"}}}}
+      if disc is "USB" then
+        set discPort to USB
+      else
+        set discPort to VirtIO
+      end if
+      set vm to make new virtual machine with properties {backend:qemu, configuration:{name:vmName, architecture:cpu, memory:(ram as integer), cpu cores:(cores as integer), uefi:true, hypervisor:(hv is "true"), drives:{{interface:VirtIO, source:(POSIX file disk)}, {removable:true, interface:discPort, source:(POSIX file seed)}}, displays:{{hardware:"virtio-gpu-pci", dynamic resolution:true}}, network interfaces:{{mode:emulated}}, sound devices:{{hardware:"intel-hda"}}}}
       set config to configuration of vm
       set allDrives to drives of config
       set item 1 of allDrives to (item 1 of allDrives) & {guest size:40960}
@@ -138,6 +146,35 @@ end run
 A
   rm -f "$work/ubuntu.qcow2" # UTM keeps its own copy
   echo "The Linux VM is setting itself up: 5 to 20 minutes, one restart, then Still opens."
+}
+
+fix_linux() { # for a Linux VM made while its setup disc was on USB, which Ubuntu can miss at start
+  ready_utm
+  osascript - "Still on Linux" <<'A'
+on run argv
+  with timeout of 300 seconds
+    tell application "UTM"
+      set vm to virtual machine named (item 1 of argv)
+      if status of vm is not stopped then
+        stop vm by force
+        repeat 30 times
+          if status of vm is stopped then exit repeat
+          delay 1
+        end repeat
+      end if
+      set config to configuration of vm
+      set allDrives to drives of config
+      repeat with i from 1 to count of allDrives
+        if removable of item i of allDrives then set interface of item i of allDrives to VirtIO
+      end repeat
+      set drives of config to allDrives
+      update configuration of vm with config
+      start vm
+    end tell
+  end timeout
+end run
+A
+  echo "The setup disc is on VirtIO now. The VM is setting itself up: progress shows in its window."
 }
 
 windows() {
@@ -177,6 +214,7 @@ A
 
 case "${1:-}" in
   check | utm | files) "$1" ;;
+  fix-linux) fix_linux ;;
   linux | windows) cmd=$1; shift; "$cmd" "$@" ;;
-  *) sed -n '2,11p' "$0"; exit 1 ;;
+  *) sed -n '2,12p' "$0"; exit 1 ;;
 esac

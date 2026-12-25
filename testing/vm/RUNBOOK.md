@@ -20,7 +20,7 @@ Ask for a yes to this list before running `utm` or `files`.
 | What | Where | Download | On disk |
 |---|---|---|---|
 | UTM 5 (free, open source VM app) | the Mac, `/Applications` | about 0.5 GB | 1.3 GB |
-| Ubuntu 24.04 image, then its desktop | Linux VM | 0.6 GB, then about 0.4 GB | about 6 GB |
+| Ubuntu 24.04 image, then its desktop | Linux VM | 0.6 GB, then about 0.5 GB | about 7 GB |
 | Windows 11 ISO from Microsoft | the Mac, `Downloads` | about 6 to 8 GB | same, can go afterwards |
 | Windows 11 | Windows VM | | about 25 to 30 GB |
 | UTM guest tools (display and network drivers) | Windows VM | 0.1 GB | small |
