@@ -128,13 +128,14 @@ linux() {
   osascript - "$name" "$qemu" "$vm_ram" "$vm_cpus" "$work/ubuntu.qcow2" "$work/still-linux.img" "$hv" "$disc" <<'A'
 on run argv
   set {vmName, cpu, ram, cores, disk, seed, hv, disc} to argv
+  set seedFile to (POSIX file seed) as alias -- outside the tell block, or UTM looks it up itself
 
   with timeout of 600 seconds
     tell application "UTM"
       if disc is "USB" then
-        set seedDrive to {removable:true, interface:USB, source:(POSIX file seed)}
+        set seedDrive to {removable:true, interface:USB, source:seedFile}
       else
-        set seedDrive to {interface:VirtIO, source:(POSIX file seed), raw:true}
+        set seedDrive to {interface:VirtIO, source:seedFile, raw:true}
       end if
       set vm to make new virtual machine with properties {backend:qemu, configuration:{name:vmName, architecture:cpu, memory:(ram as integer), cpu cores:(cores as integer), uefi:true, hypervisor:(hv is "true"), drives:{{interface:VirtIO, source:(POSIX file disk)}, seedDrive}, displays:{{hardware:"virtio-gpu-pci", dynamic resolution:true}}, network interfaces:{{mode:emulated}}, sound devices:{{hardware:"intel-hda"}}}}
       set config to configuration of vm
@@ -159,6 +160,7 @@ fix_linux() { # for a Linux VM made while its setup disc was on USB, which Ubunt
   linux_disc "$photos"
   osascript - "Still on Linux" "$work/still-linux.img" <<'A'
 on run argv
+  set seedFile to (POSIX file (item 2 of argv)) as alias
   with timeout of 300 seconds
     tell application "UTM"
       set vm to virtual machine named (item 1 of argv)
@@ -171,7 +173,7 @@ on run argv
       end if
       set config to configuration of vm
       -- Keep the system disk, and put the setup disc beside it as a second fixed disk.
-      set drives of config to {item 1 of (drives of config), {interface:VirtIO, source:(POSIX file (item 2 of argv)), raw:true}}
+      set drives of config to {item 1 of (drives of config), {interface:VirtIO, source:seedFile, raw:true}}
       update configuration of vm with config
       start vm
     end tell
