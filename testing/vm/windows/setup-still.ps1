@@ -1,0 +1,46 @@
+# Runs once at the first sign-in of the Windows test VM: copies the photos, installs Still, opens it,
+# then adds UTM's guest tools (network and display drivers) and ffmpeg for videos.
+$here = Split-Path -Parent $MyInvocation.MyCommand.Path
+$log = Join-Path $env:PUBLIC 'still-setup.log'
+Start-Transcript -Path $log -Append | Out-Null
+
+$photos = Join-Path ([Environment]::GetFolderPath('MyPictures')) 'Camera'
+New-Item -ItemType Directory -Force $photos | Out-Null
+if (Test-Path "$here\photos.tar") {
+    # Extract as a copy on the VM's own disk; the CD stays read-only.
+    & "$env:SystemRoot\System32\tar.exe" -xf "$here\photos.tar" -C $photos
+}
+"Photos: $((Get-ChildItem $photos -File).Count)"
+
+Start-Process "$here\still-setup.exe" -ArgumentList '/S' -Wait
+$exe = Join-Path $env:LOCALAPPDATA 'Still\Still.exe'
+if (Test-Path $exe) {
+    $startup = [Environment]::GetFolderPath('Startup')
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($folder in $startup, [Environment]::GetFolderPath('Desktop')) {
+        $link = $shell.CreateShortcut("$folder\Still.lnk")
+        $link.TargetPath = $exe
+        $link.Save()
+    }
+    Start-Process $exe
+    "Still installed and opened: $exe"
+} else { "Still did not install" }
+
+"Photo codecs:"
+Get-AppxPackage | Where-Object Name -match 'HEIF|HEVC|AV1|RawImage' | Format-Table Name, Version -AutoSize | Out-String
+
+$tools = Get-PSDrive -PSProvider FileSystem | ForEach-Object { Get-ChildItem $_.Root -Filter 'utm-guest-tools*.exe' -ErrorAction SilentlyContinue } | Select-Object -First 1
+if ($tools) {
+    "Guest tools: $($tools.FullName)"
+    Start-Process $tools.FullName -ArgumentList '/S' -Wait
+}
+
+# Videos need ffmpeg on PATH. No agreement is accepted here; if winget asks for one this step is skipped.
+foreach ($try in 1..12) { if (Test-Connection -Quiet -Count 1 -ComputerName github.com) { break }; Start-Sleep 5 }
+if (Get-Command winget -ErrorAction SilentlyContinue) {
+    winget install --id Gyan.FFmpeg --exact --source winget --silent --disable-interactivity
+    "ffmpeg: winget finished with $LASTEXITCODE"
+} else { "ffmpeg: winget is not ready yet; run 'winget install Gyan.FFmpeg' later" }
+
+New-Item -ItemType File -Force (Join-Path $env:PUBLIC 'still-ready') | Out-Null
+Stop-Transcript | Out-Null

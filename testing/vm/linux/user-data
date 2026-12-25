@@ -1,0 +1,49 @@
+#cloud-config
+# First start of the Linux test VM: desktop, Still, the copied photos, and Still open at sign-in.
+# The user has no password and signs in by itself, so nothing here is a secret.
+users:
+  - name: still
+    gecos: Still tester
+    shell: /bin/bash
+    groups: [adm, sudo]
+    sudo: 'ALL=(ALL) NOPASSWD:ALL'
+    lock_passwd: true
+package_update: true
+packages:
+  - ubuntu-desktop-minimal
+  - linux-generic
+  - spice-vdagent
+  - qemu-guest-agent
+  - gstreamer1.0-plugins-good
+  - gstreamer1.0-plugins-bad
+  - gstreamer1.0-libav
+write_files:
+  - path: /usr/local/sbin/still-setup
+    permissions: '0755'
+    content: |
+      #!/bin/bash
+      set -eux
+      mkdir -p /run/still && mount -o ro /dev/disk/by-label/CIDATA /run/still
+      cp /run/still/still.deb /tmp/still.deb
+      apt-get install -y /tmp/still.deb          # brings ffmpeg, libheif and LibRaw with it
+      home=/home/still
+      mkdir -p $home/Pictures/Camera $home/.config/autostart
+      if [ -f /run/still/photos.tar ]; then tar -xf /run/still/photos.tar -C $home/Pictures/Camera --no-same-owner; fi
+      umount /run/still
+      cp /usr/share/applications/Still.desktop $home/.config/autostart/
+      echo yes > $home/.config/gnome-initial-setup-done
+      chown -R still:still $home
+      passwd -d still
+      mkdir -p /etc/gdm3
+      printf '[daemon]\nAutomaticLoginEnable=true\nAutomaticLogin=still\n' > /etc/gdm3/custom.conf
+      mkdir -p /etc/dconf/profile /etc/dconf/db/local.d
+      printf 'user-db:user\nsystem-db:local\n' > /etc/dconf/profile/user
+      printf '[org/gnome/desktop/session]\nidle-delay=uint32 0\n[org/gnome/desktop/screensaver]\nlock-enabled=false\n' > /etc/dconf/db/local.d/00-still
+      dconf update
+      systemctl set-default graphical.target
+      touch /var/lib/still-ready
+runcmd:
+  - /usr/local/sbin/still-setup 2>&1 | tee /var/log/still-setup.log
+power_state:
+  mode: reboot
+  condition: test -f /var/lib/still-ready

@@ -15,31 +15,20 @@ jobs:
       matrix:
         runner: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
+      - run: brew install --cask utm 2>&1 | tail -5
       - run: |
-          sw_vers; uname -m; sysctl kern.hv_support hw.memsize hw.ncpu; df -h /; which python3
-          brew install --cask utm 2>&1 | tail -5
-          /Applications/UTM.app/Contents/MacOS/utmctl version || true
-          du -sh /Applications/UTM.app; ls /Applications/UTM.app/Contents /Applications/UTM.app/Contents/Frameworks | head -80
-          sdef /Applications/UTM.app > utm.sdef
+          sdef /Applications/UTM.app > utm.sdef && python3 testing/vm/ci/sdef.py utm.sdef
+          ls /Applications/UTM.app/Contents/MacOS; spctl -a -vv /Applications/UTM.app 2>&1 || true
+          xattr -l /Applications/UTM.app | cut -c1-200 || true
       - run: |
-          mkfile -n 10m a.iso; hdiutil create -size 5m -fs FAT32 b >/dev/null || true
-          cat > make.applescript <<'A'
-          with timeout of 120 seconds
-          tell application "UTM"
-            set iso to POSIX file (system attribute "PWD" & "/a.iso")
-            set vm to make new virtual machine with properties {backend:qemu, configuration:{name:"probe", architecture:(system attribute "ARCHI"), memory:4096, uefi:true, hypervisor:true, drives:{{removable:true, source:iso}, {guest size:20480}}, displays:{{hardware:"virtio-gpu-pci"}}}}
-            return id of vm
-          end tell
-          end timeout
-          A
-          sed -i '' 's/^          //' make.applescript
-          ARCHI=$([ $(uname -m) = arm64 ] && echo aarch64 || echo x86_64) osascript make.applescript || true
-          /Applications/UTM.app/Contents/MacOS/utmctl list || true
-          find ~/Library/Containers/com.utmapp.UTM -name config.plist -exec sh -c 'echo "== $1"; plutil -convert xml1 -o - "$1"; ls -lR "$(dirname "$1")"' _ {} \;
-          screencapture -x screen.png || true
-      - uses: actions/upload-artifact@v6
-        if: always()
-        with: { name: 'probe-${{ matrix.runner }}', path: "utm.sdef\nscreen.png" }
+          xattr -dr com.apple.quarantine /Applications/UTM.app || true
+          open -a UTM; sleep 20; testing/vm/ci/shot.sh open
+          pgrep -lf UTM || true
+      - timeout-minutes: 3
+        run: |
+          osascript -e 'with timeout of 40 seconds' -e 'tell application "UTM" to get name of every virtual machine' -e 'end timeout' || true
+          testing/vm/ci/shot.sh event
+          find ~/Library/Containers/com.utmapp.UTM ~/Library/Group\ Containers -maxdepth 4 2>/dev/null | head -40
