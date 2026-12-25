@@ -267,12 +267,13 @@ fn model_version(app: &tauri::AppHandle, models: &Path) -> Result<String> {
     let state = app.state::<AppState>();
     let manifest: Value = serde_json::from_slice(&std::fs::read(models.join("manifest.json")).map_err(|_| "Face models are not bundled".to_string())?).map_err(err)?;
     // Hardware (CoreML) embeddings are a separate vector space and never mix with CPU ones.
+    // CoreML is macOS only, so the setting is ignored elsewhere (a settings file copied from a Mac).
     Ok(format!(
         "{}{}",
         manifest["version"]
             .as_str()
             .ok_or("Invalid face model manifest")?,
-        if setting(&state, "hardwareFaces") {
+        if cfg!(target_os = "macos") && setting(&state, "hardwareFaces") {
             "-coreml"
         } else {
             ""
