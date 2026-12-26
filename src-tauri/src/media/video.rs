@@ -333,10 +333,11 @@ pub async fn export_live(
         };
         // The save dialog already confirmed replacing other files; library files are never overwritten.
         // NOCASE: macOS volumes are usually case-insensitive, so "img_1.heic" would replace IMG_1.HEIC.
+        let resolved = crate::paths::resolved(Path::new(&destination))?;
         let in_library = {
             let guard = state.db_conn.lock().unwrap();
             let c = guard.as_ref().ok_or("Database not initialized")?;
-            c.query_row("SELECT 1 FROM photos WHERE path=?1 COLLATE NOCASE", [&destination], |_| Ok(()))
+            c.query_row("SELECT 1 FROM photos WHERE path=?1 COLLATE NOCASE", [&resolved], |_| Ok(()))
                 .optional()
                 .map_err(err)?
                 .is_some()

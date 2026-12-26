@@ -20,6 +20,15 @@ pub fn text(path: &Path) -> Result<String, String> {
     Ok(if cfg!(windows) { slashes(dunce::simplified(Path::new(s)).to_str().unwrap_or(s)) } else { s.to_owned() })
 }
 
+/// The catalog string `path` has, or would have once it exists: links in its folder are followed,
+/// so a path typed or picked another way still matches the catalog.
+pub fn resolved(path: &Path) -> Result<String, String> {
+    let (Some(dir), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err("Invalid path".into());
+    };
+    text(&canonicalize(dir).map_err(|e| e.to_string())?.join(name))
+}
+
 /// `text`, keeping unreadable characters as U+FFFD (for messages and cache paths).
 pub fn lossy(path: &Path) -> String {
     let s = path.to_string_lossy();
@@ -70,6 +79,21 @@ mod tests {
         for name in ["IMG_1234.JPG", "2024", "My.Holiday.jpg"] {
             assert!(!skipped(OsStr::new(name)), "{name}");
         }
+    }
+
+    #[test]
+    fn a_picked_path_resolves_to_its_catalog_string() {
+        let dir = std::env::temp_dir().join(format!("still-resolved-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("real/sub")).unwrap();
+        let expected = text(&canonicalize(dir.join("real")).unwrap()).unwrap() + "/new.jpg";
+        assert_eq!(resolved(&dir.join("real").join("sub").join("..").join("new.jpg")).unwrap(), expected);
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(dir.join("real"), dir.join("link"));
+            assert_eq!(resolved(&dir.join("link/new.jpg")).unwrap(), expected);
+        }
+        assert!(resolved(&dir.join("gone/new.jpg")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
