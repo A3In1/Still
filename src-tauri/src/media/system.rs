@@ -141,8 +141,12 @@ mod wic {
                     WICBitmapPaletteTypeCustom,
                 )
                 .map_err(fail)?;
+            let size = u64::from(width) * 3 * u64::from(height);
+            if size > crate::media::decode::MAX_DECODED_BYTES {
+                return Err("This photo is too large to open".into());
+            }
             let stride = width * 3;
-            let mut pixels = vec![0u8; stride as usize * height as usize];
+            let mut pixels = vec![0u8; size as usize];
             converter
                 .CopyPixels(std::ptr::null(), stride, &mut pixels)
                 .map_err(fail)?;
@@ -283,10 +287,13 @@ mod heif {
             let height = (api.height)(image.0, CHANNEL_INTERLEAVED);
             let mut stride: c_int = 0;
             let data = (api.plane)(image.0, CHANNEL_INTERLEAVED, &mut stride);
-            if data.is_null() || width <= 0 || height <= 0 || stride < width * 3 {
+            if data.is_null() || width <= 0 || height <= 0 || i64::from(stride) < i64::from(width) * 3 {
                 return Err("libheif returned no pixels".into());
             }
             let (width, height, stride) = (width as usize, height as usize, stride as usize);
+            if width as u64 * 3 * height as u64 > crate::media::decode::MAX_DECODED_BYTES {
+                return Err("This photo is too large to open".into());
+            }
             let mut pixels = Vec::with_capacity(width * height * 3);
             for row in 0..height {
                 let line = std::slice::from_raw_parts(data.add(row * stride), width * 3);

@@ -108,7 +108,16 @@ pub fn native_file(path: &Path, output: &Path, edge: u32, ms: Option<i64>) -> Re
         Ok(())
     }
 }
+/// Largest decoded image Still opens: 1 GiB, about 350 megapixels of 8-bit RGB.
+pub(super) const MAX_DECODED_BYTES: u64 = 1 << 30;
 pub fn open_oriented(
+    path: &Path,
+    edge: Option<u32>,
+) -> Result<image::DynamicImage, image::ImageError> {
+    super::guard::file(|| decode_oriented(path, edge))
+        .unwrap_or_else(|e| Err(image::ImageError::IoError(std::io::Error::other(e))))
+}
+fn decode_oriented(
     path: &Path,
     edge: Option<u32>,
 ) -> Result<image::DynamicImage, image::ImageError> {
@@ -161,6 +170,11 @@ pub fn open_oriented(
         .with_guessed_format()?
         .into_decoder()?;
     let orientation = decoder.orientation()?;
+    // `from_decoder` allocates whatever size the header claims, and a failed allocation ends the
+    // app: a damaged 1 KB BMP can ask for 300 GB.
+    let mut limits = image::Limits::no_limits();
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    limits.reserve(decoder.total_bytes())?;
     let mut image = image::DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
     Ok(if let Some(edge) = edge {
@@ -199,4 +213,21 @@ fn embedded_thumbnail(path: &Path, edge: u32) -> Option<image::DynamicImage> {
         image.apply_orientation(orientation);
     }
     Some(image.thumbnail(edge, edge))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_header_that_claims_a_giant_image_is_refused() {
+        let mut bmp = b"BM\0\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0".to_vec();
+        bmp.extend(60_000i32.to_le_bytes()); // width
+        bmp.extend(60_000i32.to_le_bytes()); // height
+        bmp.extend([1, 0, 24, 0]);
+        bmp.resize(54, 0);
+        let path = std::env::temp_dir().join(format!("still-giant-{}.bmp", std::process::id()));
+        std::fs::write(&path, bmp).unwrap();
+        let result = super::open_oriented(&path, Some(360));
+        std::fs::remove_file(&path).unwrap();
+        assert!(matches!(result, Err(image::ImageError::Limits(_))), "{result:?}");
+    }
 }

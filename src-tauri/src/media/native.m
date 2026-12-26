@@ -82,7 +82,7 @@ char *gphotos_metadata(const char *path, int video) {
                     if ([key containsString:@"location.ISO6709"]) {
                         const char *location = item.stringValue.UTF8String;
                         double lat, lng;
-                        if (location && sscanf(location, "%lf%lf", &lat, &lng) == 2) { result[@"lat"] = @(lat); result[@"lng"] = @(lng); }
+                        if (location && sscanf(location, "%lf%lf", &lat, &lng) == 2 && fabs(lat) <= 90 && fabs(lng) <= 180) { result[@"lat"] = @(lat); result[@"lng"] = @(lng); }
                     }
                 }
             }
