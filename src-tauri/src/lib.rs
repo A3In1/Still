@@ -1038,6 +1038,7 @@ pub(crate) fn remove_photo(local: &Connection, dir: &std::path::Path, name: &str
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    media::guard::install();
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("gmedia", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
