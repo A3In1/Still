@@ -1,4 +1,4 @@
-use exif::{In, Reader as ExifReader, Tag, Value};
+use exif::{In, Tag, Value};
 use little_exif::exif_tag::ExifTag;
 use little_exif::rational::uR64;
 use std::time::SystemTime;
@@ -292,6 +292,8 @@ pub fn parse_single_file(
         .as_secs() as i64;
 
     let rich = crate::media::metadata::probe(path, is_video);
+    #[cfg(not(target_os = "macos"))]
+    let mut orientation = 1;
     let mut record = if is_photo {
         let mut taken_at = Some(mtime);
         let mut city = None;
@@ -304,8 +306,11 @@ pub fn parse_single_file(
 
         if let Ok(file) = std::fs::File::open(path) {
             let mut bufreader = std::io::BufReader::new(file);
-            let exifreader = ExifReader::new();
-            if let Ok(exif) = exifreader.read_from_container(&mut bufreader) {
+            if let Some(exif) = crate::media::metadata::read_exif(&mut bufreader) {
+                #[cfg(not(target_os = "macos"))]
+                if let Some(value) = exif.get_field(Tag::Orientation, In::PRIMARY).and_then(|f| f.value.get_uint(0)) {
+                    orientation = value;
+                }
                 if let Some(w) = exif.get_field(Tag::PixelXDimension, In::PRIMARY) {
                     width = w.value.get_uint(0);
                 } else if let Some(w) = exif.get_field(Tag::ImageWidth, In::PRIMARY) {
@@ -412,6 +417,21 @@ pub fn parse_single_file(
             duration,
         }
     };
+    #[cfg(not(target_os = "macos"))]
+    if is_photo {
+        // The size of the picture itself, as shown. EXIF only repeats it, if at all, and before rotation.
+        // (RAW files look like a TIFF of their small preview, and the other three need a system codec.)
+        use crate::media::decode::Kind;
+        if !matches!(kind, Kind::Raw | Kind::Heif | Kind::Avif | Kind::Jxl) {
+            let reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format());
+            if let Some((w, h)) = reader.ok().and_then(|r| r.into_dimensions().ok()) {
+                (record.width, record.height) = (Some(w), Some(h));
+            }
+        }
+        if orientation >= 5 {
+            std::mem::swap(&mut record.width, &mut record.height);
+        }
+    }
     record.width = rich.width.or(record.width);
     record.height = rich.height.or(record.height);
     record.taken_at = rich.taken_at.or(record.taken_at);
@@ -491,6 +511,37 @@ pub fn prepare_thumbnail_cache(conn: &rusqlite::Connection) -> rusqlite::Result<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// EXIF as the Python library piexif writes it (and so many scripts and apps): the EXIF and GPS
+    /// blocks lack the closing "no next block" field, which a strict reader rejects as a whole.
+    #[test]
+    fn slightly_malformed_exif_still_gives_the_date_and_place() {
+        let tiff: &[u8] = b"\x4d\x4d\x00\x2a\x00\x00\x00\x08\x00\x03\x01\x0f\x00\x02\x00\x00\x00\x07\x00\x00\x00\x32\x87\x69\
+            \x00\x04\x00\x00\x00\x01\x00\x00\x00\x39\x88\x25\x00\x04\x00\x00\x00\x01\x00\x00\x00\x6e\x00\x00\
+            \x00\x00\x47\x6f\x6f\x67\x6c\x65\x00\x00\x02\x90\x03\x00\x02\x00\x00\x00\x14\x00\x00\x00\x53\x90\
+            \x11\x00\x02\x00\x00\x00\x07\x00\x00\x00\x67\x32\x30\x32\x35\x3a\x30\x38\x3a\x30\x32\x20\x30\x38\
+            \x3a\x30\x30\x3a\x30\x30\x00\x2b\x30\x35\x3a\x33\x30\x00\x00\x04\x00\x01\x00\x02\x00\x00\x00\x02\
+            \x4e\x00\x00\x00\x00\x02\x00\x05\x00\x00\x00\x03\x00\x00\x00\xa0\x00\x03\x00\x02\x00\x00\x00\x02\
+            \x45\x00\x00\x00\x00\x04\x00\x05\x00\x00\x00\x03\x00\x00\x00\xb8\x00\x00\x00\x0f\x00\x00\x00\x01\
+            \x00\x00\x00\x1d\x00\x00\x00\x01\x00\x00\x00\x18\x00\x00\x00\x01\x00\x00\x00\x49\x00\x00\x00\x01\
+            \x00\x00\x00\x31\x00\x00\x00\x01\x00\x00\x00\x0c\x00\x00\x00\x01";
+        let mut jpg = Vec::new();
+        image::DynamicImage::new_rgb8(8, 8).write_to(&mut std::io::Cursor::new(&mut jpg), image::ImageFormat::Jpeg).unwrap();
+        let mut app1 = vec![0xff, 0xe1];
+        app1.extend(((tiff.len() + 8) as u16).to_be_bytes());
+        app1.extend(b"Exif\0\0");
+        app1.extend(tiff);
+        jpg.splice(2..2, app1);
+        let path = std::env::temp_dir().join(format!("still-piexif-{}.jpg", std::process::id()));
+        std::fs::write(&path, jpg).unwrap();
+        let (record, _) = parse_single_file(&path, crate::media::decode::sniff(&path)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(record.taken_at, Some(1_754_101_800)); // 2025-08-02 08:00 +05:30
+        if !cfg!(target_os = "macos") {
+            assert_eq!((record.width, record.height), (Some(8), Some(8)));
+        }
+        assert!((record.lat.unwrap() - 15.49).abs() < 0.001 && (record.lng.unwrap() - 73.82).abs() < 0.001);
+    }
 
     #[test]
     fn date_edit_writes_offset_and_keeps_png_xmp() {

@@ -175,7 +175,7 @@ pub fn open_oriented(
 fn embedded_thumbnail(path: &Path, edge: u32) -> Option<image::DynamicImage> {
     use exif::{In, Tag};
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let exif = exif::Reader::new().read_from_container(&mut file).ok()?;
+    let exif = super::metadata::read_exif(&mut file)?;
     let start = exif
         .get_field(Tag::JPEGInterchangeFormat, In::THUMBNAIL)?
         .value
