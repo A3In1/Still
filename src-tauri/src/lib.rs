@@ -754,7 +754,7 @@ fn search_suggest(query: String, state: State<'_, AppState>) -> Result<SearchSug
 
 /// Cache hits bypass both the catalog and the expensive image-generation queue.
 #[tauri::command]
-async fn get_thumbnail(path: String, state: State<'_, AppState>) -> Result<String, String> {
+async fn get_thumbnail(path: String, handle: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let gate = state.thumbnail_gate.clone();
     let cache_dir = state.indexer.cache_dir.join(scanner::THUMB_DIR);
     let source_path = path.clone();
@@ -772,6 +772,7 @@ async fn get_thumbnail(path: String, state: State<'_, AppState>) -> Result<Strin
                 None,
             ));
         }
+        media::commands::library_photo(&handle.state::<AppState>(), source)?;
         let _permit = gate.acquire();
         let before = indexing::stat(source)?;
         let thumbnail = scanner::thumbnail(source, &cache_dir)
@@ -808,6 +809,7 @@ async fn get_face_thumbnail(
     let cache = state.indexer.cache_dir.join("face-crops");
     let gate = state.thumbnail_gate.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        media::commands::library_photo(&app.state::<AppState>(), std::path::Path::new(&path))?;
         std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let path = if let Some(ms) = frame_ms {
             media::video::source_frame(
@@ -1036,6 +1038,16 @@ pub(crate) fn remove_photo(local: &Connection, dir: &std::path::Path, name: &str
     Ok(())
 }
 
+/// Whether `url` is one of Still's own pages: `tauri://localhost`, `http://tauri.localhost` on
+/// Windows, or the dev server in development builds.
+fn own_page(url: &tauri::Url) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost")) => true,
+        ("http", Some("localhost")) => cfg!(debug_assertions) && url.port() == Some(1420),
+        _ => url.as_str() == "about:blank",
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -1046,6 +1058,13 @@ pub fn run() {
             });
         })
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            // The window only ever shows Still itself. A link to a website (or a file dropped on the
+            // window) must not replace it with a page that could then talk to the app.
+            tauri::plugin::Builder::<_, ()>::new("stay-in-app")
+                .on_navigation(|_, url| own_page(url))
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .menu(updates::menu)
@@ -1162,4 +1181,29 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_stays_on_stills_own_pages() {
+        let own = |url: &str| super::own_page(&url.parse().unwrap());
+        for url in ["tauri://localhost/", "http://tauri.localhost/index.html", "about:blank"] {
+            assert!(own(url), "{url}");
+        }
+        for url in ["https://leafletjs.com/", "https://www.openstreetmap.org/", "file:///home/me/a.html", "http://localhost/", "http://asset.localhost/a.html", "data:text/html,x"] {
+            assert!(!own(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_asset_scope_covers_the_preview_folders_only() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let scope = conf["app"]["security"]["assetProtocol"]["scope"].as_array().unwrap();
+        for dir in [crate::scanner::THUMB_DIR, "display", "motion", "anim", "face-crops"] {
+            assert!(scope.contains(&format!("$APPCACHE/{dir}/**").into()), "{dir}");
+        }
+        // catalog.db sits next to them.
+        assert_eq!(scope.len(), 5);
+    }
 }

@@ -23,6 +23,7 @@ const PHOTO_EXTS: &[&str] = &[
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "avi", "mkv", "webm", "m4v", "3gp", "ts"];
 const THUMB_SIZE: u32 = 512;
 /// Versioned independently of face inputs because preview decoding may change.
+/// Also listed in the asset protocol scope in tauri.conf.json.
 pub const THUMB_DIR: &str = "thumbs-v5";
 const THUMB_QUALITY: f32 = 78.0;
 pub const THUMB_VERSION: &str = "thumb-webp512-v4";
