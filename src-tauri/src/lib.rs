@@ -254,9 +254,11 @@ fn haversine(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     r * c
 }
 
+/// The `+` keeps SQLite off the photos_timeline index in the two stack lookups. With it, every photo
+/// shown read the whole library, so one page of a large library took seconds.
 const PHOTO_COLUMNS: &str = "id, path, COALESCE(taken_at, mtime), city, country, lat, lng, width, height, size+COALESCE((SELECT partner.size FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),0), COALESCE(media_type,'photo'), duration, COALESCE(fs_mtime_ns,'')||COALESCE((SELECT ':'||partner.fs_mtime_ns FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),''),media_subtype,pair_role,paired_id,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,thumbhash,projection,favorite,archived,trashed_at,stack_id,stack_role,
-    CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND s.available=1 AND s.excluded=0) END,
-    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND s.available=1 AND s.excluded=0)";
+    CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND +s.available=1 AND +s.excluded=0) END,
+    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND +s.available=1 AND +s.excluded=0)";
 /// Everything in the library (People, search); the Timeline additionally hides archived items.
 /// Trashed items have excluded=2, so both exclude them.
 /// Hidden stack members (burst frames, RAW halves) are reached through their cover.
@@ -315,6 +317,22 @@ fn photos_where(
         .map_err(|e| e.to_string())?
         .collect::<rusqlite::Result<_>>()
         .map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod page_tests {
+    #[test]
+    fn a_page_of_photos_does_not_read_the_whole_library_for_each() {
+        let path = std::env::temp_dir().join(format!("still-plan-{}.db", std::process::id()));
+        let conn = super::db::init_db(path.to_str().unwrap()).unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN SELECT {} FROM photos WHERE {} {}", super::PHOTO_COLUMNS, super::VISIBLE, super::TIMELINE);
+        let plan: Vec<String> = conn.prepare(&sql).unwrap().query_map([], |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+        let stacks: Vec<_> = plan.iter().filter(|step| step.contains(" s ")).collect();
+        assert_eq!(stacks.len(), 2, "{plan:#?}");
+        assert!(stacks.iter().all(|step| step.contains("photos_stack")), "{plan:#?}");
+    }
 }
 
 /// Lowercased word tokens, split like FTS5's unicode61 tokenizer.
