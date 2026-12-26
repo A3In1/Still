@@ -5,6 +5,7 @@
   import { mediaSettings, loadMediaSettings } from '../../mediaSettings';
   import type { Photo } from '../../types';
   import { isMac } from '../../platform';
+  import { videoSource } from '../../videoSource';
   // Loop, Bounce and Long Exposure are rendered with AVFoundation and Core Image, so only the Mac offers them.
   const effects = isMac ? ['live', 'loop', 'bounce', 'long_exposure', 'off'] : ['live', 'off'];
   export let photo: Photo;
@@ -80,7 +81,7 @@
   <img src={still} alt="Still frame" draggable="false" />
   {#if src && playable}
     <!-- svelte-ignore a11y-media-has-caption -->
-    <video bind:this={video} {src} {muted} loop={looping} playsinline preload="auto" class:shown on:loadeddata={() => { if (looping || $mediaSettings.autoplayLive) play(); }} on:playing={presented} on:ended={stop} on:error={() => error = 'The motion component could not be played.'}></video>
+    <video bind:this={video} use:videoSource={src} {muted} loop={looping} playsinline preload="auto" class:shown on:loadeddata={() => { if (looping || $mediaSettings.autoplayLive) play(); }} on:playing={presented} on:ended={stop} on:error={() => error = 'The motion component could not be played.'}></video>
   {/if}
   <div class="toolbar" on:pointerdown|stopPropagation>
     <button on:click={() => menu = !menu} on:mouseenter={() => { if (!looping) play(); }} on:mouseleave={stop}>◎ {photo.live_effect === 'off' ? 'LIVE OFF' : (photo.live_effect || 'live').replace('_',' ').toUpperCase()}</button>

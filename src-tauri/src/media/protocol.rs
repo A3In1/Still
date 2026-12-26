@@ -133,7 +133,8 @@ pub fn motion(app: &tauri::AppHandle, request: Request<Vec<u8>>) -> Response<Vec
         .header("Content-Type", mime)
         .header("Accept-Ranges", "bytes")
         .header("Content-Length", count)
-        .header("Access-Control-Allow-Origin", "*");
+        .header("Access-Control-Allow-Origin", "*")
+        .header("Access-Control-Expose-Headers", "Content-Range"); // read by videoSource.ts
     if range.is_some() || count < length {
         builder = builder.header("Content-Range", format!("bytes {start}-{end}/{length}"));
     }
