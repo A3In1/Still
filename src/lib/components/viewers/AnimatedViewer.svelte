@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { invoke, convertFileSrc } from '@tauri-apps/api/core';
   import type { Photo } from '../../types';
+  import { isMac } from '../../platform';
   export let photo: Photo;
   export let src: string;
   let video: HTMLVideoElement;
@@ -16,7 +17,8 @@
     video?.requestVideoFrameCallback(measure);
   }
   let last: number | null = null;
-  onMount(() => { if ((photo.size || 0) <= 8 * 1024 * 1024) return; let alive = true; invoke<string>('get_anim_preview', { path: photo.path }).then(file => { if (alive) derivative = convertFileSrc(file); }).catch(e => { if (alive) error = String(e); }); return () => { alive = false; video?.pause(); }; });
+  // Only the Mac can turn a large animation into a video; elsewhere the file itself plays.
+  onMount(() => { if (!isMac || (photo.size || 0) <= 8 * 1024 * 1024) return; let alive = true; invoke<string>('get_anim_preview', { path: photo.path }).then(file => { if (alive) derivative = convertFileSrc(file); }).catch(e => { if (alive) error = String(e); }); return () => { alive = false; video?.pause(); }; });
   function toggle() { if (!video) return; if (video.paused) video.play().catch(e => error = String(e)); else video.pause(); }
 </script>
 <svelte:window on:keydown={(e) => { if ((e.target as HTMLElement).closest('input,button,select,textarea')) return; if (e.code === 'Space') { e.preventDefault(); toggle(); } else if (video?.paused && [',','.'].includes(e.key)) { e.preventDefault(); video.currentTime = Math.max(0,Math.min(video.duration,video.currentTime + (e.key === ',' ? -1 : 1) * frame)); } }} />

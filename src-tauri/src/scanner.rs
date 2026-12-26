@@ -292,6 +292,8 @@ pub fn parse_single_file(
         .as_secs() as i64;
 
     let rich = crate::media::metadata::probe(path, is_video);
+    #[cfg(not(target_os = "macos"))]
+    let mut orientation = 1;
     let mut record = if is_photo {
         let mut taken_at = Some(mtime);
         let mut city = None;
@@ -305,6 +307,10 @@ pub fn parse_single_file(
         if let Ok(file) = std::fs::File::open(path) {
             let mut bufreader = std::io::BufReader::new(file);
             if let Some(exif) = crate::media::metadata::read_exif(&mut bufreader) {
+                #[cfg(not(target_os = "macos"))]
+                if let Some(value) = exif.get_field(Tag::Orientation, In::PRIMARY).and_then(|f| f.value.get_uint(0)) {
+                    orientation = value;
+                }
                 if let Some(w) = exif.get_field(Tag::PixelXDimension, In::PRIMARY) {
                     width = w.value.get_uint(0);
                 } else if let Some(w) = exif.get_field(Tag::ImageWidth, In::PRIMARY) {
@@ -411,6 +417,21 @@ pub fn parse_single_file(
             duration,
         }
     };
+    #[cfg(not(target_os = "macos"))]
+    if is_photo {
+        // The size of the picture itself, as shown. EXIF only repeats it, if at all, and before rotation.
+        // (RAW files look like a TIFF of their small preview, and the other three need a system codec.)
+        use crate::media::decode::Kind;
+        if !matches!(kind, Kind::Raw | Kind::Heif | Kind::Avif | Kind::Jxl) {
+            let reader = image::ImageReader::open(path).and_then(|r| r.with_guessed_format());
+            if let Some((w, h)) = reader.ok().and_then(|r| r.into_dimensions().ok()) {
+                (record.width, record.height) = (Some(w), Some(h));
+            }
+        }
+        if orientation >= 5 {
+            std::mem::swap(&mut record.width, &mut record.height);
+        }
+    }
     record.width = rich.width.or(record.width);
     record.height = rich.height.or(record.height);
     record.taken_at = rich.taken_at.or(record.taken_at);
@@ -516,6 +537,9 @@ mod tests {
         let (record, _) = parse_single_file(&path, crate::media::decode::sniff(&path)).unwrap();
         std::fs::remove_file(&path).unwrap();
         assert_eq!(record.taken_at, Some(1_754_101_800)); // 2025-08-02 08:00 +05:30
+        if !cfg!(target_os = "macos") {
+            assert_eq!((record.width, record.height), (Some(8), Some(8)));
+        }
         assert!((record.lat.unwrap() - 15.49).abs() < 0.001 && (record.lng.unwrap() - 73.82).abs() < 0.001);
     }
 

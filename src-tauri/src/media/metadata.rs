@@ -34,6 +34,107 @@ unsafe extern "C" {
     fn gphotos_details(path: *const std::ffi::c_char, video: i32) -> *mut std::ffi::c_char;
 }
 /// Camera, lens, exposure and codec details for the info panel; absent keys are unknown.
+/// Frames and length in milliseconds of an animated GIF, PNG or WebP; `None` for a still. ImageIO
+/// tells the Mac. Only the block headers are read, never the pixels.
+#[cfg(any(not(target_os = "macos"), test))]
+fn animation(path: &Path) -> Option<(i64, i64)> {
+    use std::io::{BufReader, Read, Seek, SeekFrom};
+    let mut f = BufReader::new(std::fs::File::open(path).ok()?);
+    let mut head = [0u8; 13];
+    f.read_exact(&mut head).ok()?;
+    let (mut frames, mut ms) = (0i64, 0i64);
+    // Browsers show frames shorter than 20 ms for 100 ms.
+    let shown = |ms: i64| if ms < 20 { 100 } else { ms };
+    // A cut-off file keeps the frames counted so far.
+    let _ = if head.starts_with(b"GIF8") {
+        (|| -> std::io::Result<()> {
+            let table = |flags: u8| if flags & 0x80 != 0 { 3i64 << ((flags & 7) + 1) } else { 0 };
+            f.seek_relative(table(head[10]))?;
+            let mut byte = [0u8; 1];
+            let mut skip_blocks = |f: &mut BufReader<std::fs::File>| -> std::io::Result<()> {
+                loop {
+                    f.read_exact(&mut byte)?;
+                    if byte[0] == 0 {
+                        return Ok(());
+                    }
+                    f.seek_relative(byte[0].into())?;
+                }
+            };
+            loop {
+                let mut tag = [0u8; 1];
+                f.read_exact(&mut tag)?;
+                match tag[0] {
+                    0x21 => {
+                        f.read_exact(&mut tag)?;
+                        if tag[0] == 0xf9 {
+                            let mut control = [0u8; 5];
+                            f.read_exact(&mut control)?;
+                            ms += shown(i64::from(u16::from_le_bytes([control[2], control[3]])) * 10);
+                        }
+                        skip_blocks(&mut f)?;
+                    }
+                    0x2c => {
+                        let mut image = [0u8; 9];
+                        f.read_exact(&mut image)?;
+                        f.seek_relative(table(image[8]) + 1)?;
+                        skip_blocks(&mut f)?;
+                        frames += 1;
+                    }
+                    _ => return Ok(()),
+                }
+            }
+        })()
+    } else if head.starts_with(b"\x89PNG\r\n\x1a\n") {
+        (|| -> std::io::Result<()> {
+            f.seek(SeekFrom::Start(8))?;
+            loop {
+                let mut chunk = [0u8; 8];
+                f.read_exact(&mut chunk)?;
+                let length = i64::from(u32::from_be_bytes(chunk[..4].try_into().unwrap()));
+                match &chunk[4..] {
+                    b"fcTL" if length == 26 => {
+                        let mut control = [0u8; 26];
+                        f.read_exact(&mut control)?;
+                        let number = |at: usize| i64::from(u16::from_be_bytes([control[at], control[at + 1]]));
+                        let per_second = if number(22) == 0 { 100 } else { number(22) };
+                        frames += 1;
+                        ms += shown(number(20) * 1000 / per_second);
+                        f.seek_relative(4)?;
+                    }
+                    // An animation's first frame is announced before the image data.
+                    b"IDAT" if frames == 0 => return Ok(()),
+                    b"IEND" => return Ok(()),
+                    _ => f.seek_relative(length + 4)?,
+                }
+            }
+        })()
+    } else if head.starts_with(b"RIFF") && &head[8..12] == b"WEBP" {
+        (|| -> std::io::Result<()> {
+            f.seek(SeekFrom::Start(12))?;
+            loop {
+                let mut chunk = [0u8; 8];
+                f.read_exact(&mut chunk)?;
+                let length = i64::from(u32::from_le_bytes(chunk[4..].try_into().unwrap()));
+                let padded = length + (length & 1);
+                match &chunk[..4] {
+                    b"ANMF" if length >= 16 => {
+                        let mut frame = [0u8; 16];
+                        f.read_exact(&mut frame)?;
+                        frames += 1;
+                        ms += shown(i64::from(u32::from_le_bytes([frame[12], frame[13], frame[14], 0])));
+                        f.seek_relative(padded - 16)?;
+                    }
+                    b"VP8 " | b"VP8L" => return Ok(()),
+                    _ => f.seek_relative(padded)?,
+                }
+            }
+        })()
+    } else {
+        Ok(())
+    };
+    (frames > 1).then_some((frames, ms))
+}
+
 /// A file's EXIF, keeping every field that can be read. Many editors and some cameras write EXIF
 /// that breaks a rule somewhere; that must not cost the photo its date and place.
 pub fn read_exif(source: &mut (impl std::io::BufRead + std::io::Seek)) -> Option<exif::Exif> {
@@ -204,6 +305,9 @@ pub fn probe(path: &Path, video: bool) -> Metadata {
     #[cfg(not(target_os = "macos"))]
     if video {
         meta = super::video::ffprobe(path).unwrap_or_default();
+    } else if let Some((count, ms)) = animation(path) {
+        meta.frame_count = Some(count);
+        meta.anim_duration_ms = Some(ms);
     }
     meta.media_subtype = if video {
         "video"
@@ -427,6 +531,57 @@ fn samsung_range(file: &mut std::fs::File, size: u64) -> Option<(u64, u64)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn animations_are_told_from_stills() {
+        use image::{codecs::gif::GifEncoder, Delay, Frame, RgbaImage};
+        let path = std::env::temp_dir().join(format!("still-animation-{}", std::process::id()));
+        let read = |bytes: &[u8]| {
+            std::fs::write(&path, bytes).unwrap();
+            super::animation(&path)
+        };
+        let gif = |frames: usize| {
+            let mut out = Vec::new();
+            GifEncoder::new(&mut out)
+                .encode_frames((0..frames).map(|i| {
+                    let shade = image::Rgba([i as u8 * 40, 0, 0, 255]);
+                    Frame::from_parts(RgbaImage::from_pixel(9, 7, shade), 0, 0, Delay::from_numer_denom_ms(120, 1))
+                }))
+                .unwrap();
+            out
+        };
+        assert_eq!(read(&gif(3)), Some((3, 360)));
+        assert_eq!(read(&gif(1)), None);
+        let cut = gif(5);
+        assert!(read(&cut[..cut.len() / 2]).is_none_or(|(frames, _)| frames < 5));
+
+        let chunk = |kind: &[u8], body: &[u8]| [&(body.len() as u32).to_be_bytes()[..], kind, body, &[0; 4]].concat();
+        let mut control = [0u8; 26];
+        control[20..24].copy_from_slice(&[0, 1, 0, 4]); // a quarter of a second
+        let png = |animated: bool| {
+            let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+            out.extend(chunk(b"IHDR", &[0; 13]));
+            for _ in 0..2 {
+                if animated {
+                    out.extend(chunk(b"fcTL", &control));
+                }
+                out.extend(chunk(b"IDAT", &[0; 30]));
+            }
+            out.extend(chunk(b"IEND", &[]));
+            out
+        };
+        assert_eq!(read(&png(true)), Some((2, 500)));
+        assert_eq!(read(&png(false)), None);
+
+        let mut webp = b"RIFF\0\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0".to_vec();
+        for _ in 0..4 {
+            webp.extend(b"ANMF\x11\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x32\0\0\0\0\0"); // 17 bytes, padded
+        }
+        assert_eq!(read(&webp), Some((4, 200)));
+        assert_eq!(read(b"RIFF\0\0\0\0WEBPVP8 \x04\0\0\0abcd"), None);
+        assert_eq!(read(b"GIF89a"), None);
+        std::fs::remove_file(&path).unwrap();
+    }
+
     #[test]
     fn projection_reads_gpano_equirectangular() {
         let attr = r#"<rdf:Description xmlns:GPano="http://ns.google.com/photos/1.0/panorama/" GPano:ProjectionType="equirectangular" GPano:UsePanoramaViewer="True"/>"#;

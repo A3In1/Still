@@ -393,7 +393,12 @@ pub fn source_frame(
             }
             #[cfg(not(target_os = "macos"))]
             {
-                Err("Animation decoder unavailable".into())
+                // Only the first frame is looked at here (see `animation_samples`).
+                super::decode::open_oriented(&input, None)
+                    .map_err(err)?
+                    .to_rgb8()
+                    .save_with_format(&temp, image::ImageFormat::Jpeg)
+                    .map_err(err)
             }
         };
         if result.is_err() {
@@ -456,7 +461,8 @@ pub fn animation_samples(path: &Path, duration: i64) -> Vec<i64> {
         }
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = path;
+    return { let _ = (path, duration); vec![0] };
+    #[cfg(target_os = "macos")]
     (0..8).map(|i| (duration.max(1) - 1) * i / 7).collect()
 }
 
