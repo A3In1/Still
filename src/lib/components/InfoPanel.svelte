@@ -149,6 +149,7 @@
 
   async function saveFileName() {
     if (!editFileNameValue.trim()) return;
+    if (editFileNameValue === baseName(photo.path)) { isEditingFileName = false; return; }
     try {
       const newPath = await invoke<string>('rename_image', {
         oldPath: photo.path,

@@ -254,7 +254,7 @@ fn pair(a: &str, b: &str) -> (String, String) {
 }
 
 /// "Not duplicates": no two of these photos are grouped again.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dismiss_duplicates(ids: Vec<i64>, state: tauri::State<'_, AppState>) -> Result<()> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;

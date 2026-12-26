@@ -17,7 +17,10 @@ pub mod places;
 pub mod quality;
 pub mod scanner;
 pub mod updates;
+pub mod window;
 
+// Commands that read the catalog are `#[tauri::command(async)]`: a plain one runs on the main thread,
+// where waiting for the catalog while a scan writes to it freezes the window.
 pub struct AppState {
     pub db_conn: Mutex<Option<Connection>>,
     pub indexer: indexing::Indexer,
@@ -82,12 +85,12 @@ use std::sync::{
     Arc,
 };
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_indexed_folders(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     state.indexer.roots()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photo_count(state: State<'_, AppState>) -> Result<i64, String> {
     let guard = state.db_conn.lock().unwrap();
     guard
@@ -336,7 +339,7 @@ fn fts_match(tokens: &[String], column: Option<&str>) -> String {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photos(
     offset: usize,
     limit: usize,
@@ -437,7 +440,7 @@ pub struct TimelineCursor {
 }
 
 /// Keyset page in timeline order; `cursor` is the last photo of the previous page.
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photos_after(
     cursor: Option<TimelineCursor>,
     limit: usize,
@@ -471,7 +474,7 @@ pub struct TimelineDay {
     pub first_ts: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_timeline_summary(state: State<'_, AppState>) -> Result<Vec<TimelineDay>, String> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;
@@ -650,7 +653,7 @@ pub struct SearchSuggestions {
     pub folders: Vec<FolderSuggestion>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search_suggest(query: String, state: State<'_, AppState>) -> Result<SearchSuggestions, String> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;
@@ -1056,6 +1059,9 @@ pub fn run() {
         })
         .setup(|app| {
             media::perf::initialize(app.path().app_log_dir()?);
+            if let Some(window) = app.get_webview_window("main") {
+                window::remember_size(&window);
+            }
             let data_dir = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
             let indexer = indexing::Indexer::new(data_dir, cache_dir.clone())

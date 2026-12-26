@@ -4,7 +4,7 @@
   import { invoke } from '@tauri-apps/api/core';
   import { mediaSettings, loadMediaSettings, saveMediaSettings } from '../mediaSettings';
   import { theme, type Theme } from './shell/theme';
-  import { scanPath, scanFolder, pickFolder, importState, indexStatus, libraryStats, scanCompleted } from './shell/library';
+  import { scanPath, scanFolder, scanFolders, pickFolder, importState, indexStatus, libraryStats, scanCompleted } from './shell/library';
   import { formatBytes, formatCount } from '../utils';
 
   let photoCount = 0;
@@ -57,7 +57,7 @@
         <span class="label">Folders</span>
         <span class="hint">Photos are indexed where they are. New and changed photos are picked up automatically.</span>
       </div>
-      <button class="btn" on:click={addFolder} disabled={$importState.scanning}>Add folder…</button>
+      <button class="btn" on:click={addFolder}>Add folder…</button>
     </div>
     {#each indexedFolders as folder (folder)}
       <div class="row folder"><span class="path">{folder}</span></div>
@@ -69,7 +69,7 @@
         <span class="label">Indexed</span>
         <span class="hint">{[formatCount(photoCount, 'item'), ...($libraryStats ? [`${formatBytes($libraryStats.folder_bytes ?? $libraryStats.library_bytes)} in folder`, `${formatBytes($libraryStats.cache_bytes)} cache`] : [])].join(' · ')}</span>
       </div>
-      <button class="btn" on:click={() => scanFolder($scanPath)} disabled={$importState.scanning || !$scanPath}>
+      <button class="btn" on:click={() => scanFolders(indexedFolders.length ? indexedFolders : [$scanPath])} disabled={$importState.scanning || !$scanPath}>
         {$importState.scanning ? ($indexStatus.checked ? `Checking… ${$indexStatus.checked.toLocaleString('en-US')}` : 'Checking…') : 'Check for changes'}
       </button>
     </div>
