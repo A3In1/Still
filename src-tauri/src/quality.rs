@@ -213,7 +213,7 @@ pub fn rank_duplicates(app: &AppHandle, groups: &mut [Vec<PhotoRecord>]) -> Resu
 }
 
 /// "Looks fine": these photos leave the Blurry & dark list for good.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn dismiss_quality(ids: Vec<i64>, state: tauri::State<'_, AppState>) -> Result<()> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;

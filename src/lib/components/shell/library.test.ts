@@ -64,11 +64,35 @@ describe('scanFolder', () => {
     expect(get(lib.timelineSummary)).toBeNull(); // summary unavailable → callers derive it
   });
 
-  it('ignores an empty path and a second scan while one runs', async () => {
-    await lib.scanFolder('');
-    lib.importState.set({ scanning: true, result: '', error: '' });
-    await lib.scanFolder('/photos');
+  it('ignores an empty path', async () => {
+    expect(await lib.scanFolder('')).toBe(false);
     expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('scans a folder added during a scan once that one is done', async () => {
+    let finish = (_: unknown) => {};
+    const report = { checked: 1, indexed: 1, unchanged: 0, errors: [] };
+    invoke.mockImplementation((command: string, args?: { path: string }) =>
+      command === 'start_scan' && args?.path === '/a' ? new Promise((done) => (finish = done)) : Promise.resolve(command === 'start_scan' ? report : null));
+    const scans = () => invoke.mock.calls.filter(([c]) => c === 'start_scan').map(([, a]) => a.path);
+    const first = lib.scanFolder('/a');
+    const second = lib.scanFolder('/b');
+    await flush();
+    expect(scans()).toEqual(['/a']);
+    finish(report);
+    expect(await Promise.all([first, second])).toEqual([true, true]);
+    expect(scans()).toEqual(['/a', '/b']);
+  });
+
+  it('checks every folder and does not remember one that failed', async () => {
+    invoke.mockImplementation(async (command: string, args?: { path: string }) => {
+      if (command !== 'start_scan') return null;
+      if (args?.path === '/gone') throw 'not found';
+      return { checked: 2, indexed: 1, unchanged: 1, errors: [] };
+    });
+    expect(await lib.scanFolders(['/a', '/b', '/gone'])).toBe(false);
+    expect(get(lib.importState)).toEqual({ scanning: false, result: '2 indexed · 2 unchanged', error: '/gone: not found' });
+    expect(get(lib.scanPath)).toBe('/b');
   });
 });
 

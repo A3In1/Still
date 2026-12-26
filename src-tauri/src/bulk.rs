@@ -39,7 +39,7 @@ pub struct FolderCard {
 
 /// The folders directly inside `parent` (or the library folders themselves when `parent` is None),
 /// newest first, each counting everything below it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_folders(parent: Option<String>, state: tauri::State<'_, AppState>) -> Result<Vec<FolderCard>> {
     let roots = state.indexer.roots()?;
     let guard = state.db_conn.lock().unwrap();
@@ -95,7 +95,7 @@ pub fn get_folders(parent: Option<String>, state: tauri::State<'_, AppState>) ->
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_collection(
     view: String,
     offset: usize,

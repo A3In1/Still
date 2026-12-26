@@ -81,6 +81,7 @@
   $: isLive = !trashed && (photo.media_subtype === 'live' || photo.media_subtype === 'motion_embedded');
   $: isAnimated = photo.media_subtype === 'animated';
   $: photo.id, resetTransform();
+  let failedSrc = '';
   $: sharpSrc = targetZoom > 1.5 && photo.key_time_ms == null && photo.live_effect !== 'long_exposure' && typeof navigator !== 'undefined' && /Mac/.test(navigator.platform) ? convertFileSrc(photo.path) : mediaSrc;
   $: isVideo = photo.media_type === 'video';
 
@@ -375,9 +376,12 @@
       {#key photo.path}<VideoViewer src={mediaSrc} />{/key}
     {:else if photo.projection === 'equirectangular'}
       {#key photo.path}<PanoramaViewer {photo} src={mediaSrc} />{/key}
+    {:else if failedSrc === sharpSrc}
+      <p class="unreadable" role="status">This file is damaged, or in a format Still can’t show.</p>
     {:else}
       <img
         src={sharpSrc}
+        on:error={() => (failedSrc = sharpSrc)}
         alt="Full resolution"
         class="media-img"
         bind:this={zoomEl}
@@ -557,6 +561,7 @@
   }
   .zoom-wrap { width: 100%; height: 100%; will-change: transform; }
 
+  .unreadable { color: rgba(255, 255, 255, 0.7); font-size: var(--fs-body); padding: 0 24px; text-align: center; }
   .loading-spinner { display: flex; align-items: center; justify-content: center; }
   .spinner {
     width: 28px;

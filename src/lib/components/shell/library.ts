@@ -33,26 +33,53 @@ export async function pickFolder(): Promise<string | null> {
   }
 }
 
-/** Registers the folder and indexes it. Photos stream into the timeline via `index_updated` while this runs. */
-export async function scanFolder(path: string) {
-  if (!path || get(importState).scanning) return;
-  rememberPath(path);
+type ScanReport = { checked: number; indexed: number; unchanged: number; errors: string[] };
+let queue: Promise<unknown> = Promise.resolve();
+
+/**
+ * Registers the folders and indexes them, one after another and after any scan already running.
+ * Photos stream into the timeline via `index_updated` meanwhile. False when a folder could not be read.
+ */
+export function scanFolders(paths: string[]): Promise<boolean> {
+  const wanted = paths.filter(Boolean);
+  if (!wanted.length) return Promise.resolve(false);
+  showScanning();
+  const run = queue.then(() => scanNow(wanted));
+  queue = run;
+  return run;
+}
+export const scanFolder = (path: string) => scanFolders([path]);
+
+function showScanning() {
   importState.set({ scanning: true, result: '', error: '' });
   indexStatus.update((s) => ({ ...s, indexing: true, checked: 0 }));
-  try {
-    const r = await invoke<{ checked: number; indexed: number; unchanged: number; errors: string[] }>('start_scan', { path });
-    importState.set({
-      scanning: false,
-      result: `${r.indexed.toLocaleString('en-US')} indexed · ${r.unchanged.toLocaleString('en-US')} unchanged`,
-      error: r.errors.join('; ')
-    });
-  } catch (e) {
-    importState.set({ scanning: false, result: '', error: String(e) });
-  } finally {
-    indexStatus.update((s) => ({ ...s, indexing: false }));
-    scanCompleted.update((n) => n + 1);
-    void refreshLibrary();
+}
+
+async function scanNow(paths: string[]): Promise<boolean> {
+  showScanning();
+  const errors: string[] = [];
+  let indexed = 0, unchanged = 0, scanned = 0;
+  for (const path of paths) {
+    try {
+      const r = await invoke<ScanReport>('start_scan', { path });
+      rememberPath(path);
+      scanned++;
+      indexed += r.indexed;
+      unchanged += r.unchanged;
+      errors.push(...r.errors);
+    } catch (e) {
+      errors.push(paths.length > 1 ? `${path}: ${e}` : String(e));
+    }
   }
+  importState.set({
+    scanning: false,
+    result: scanned ? `${indexed.toLocaleString('en-US')} indexed · ${unchanged.toLocaleString('en-US')} unchanged` : '',
+    error: errors.join('; ')
+  });
+  indexStatus.update((s) => ({ ...s, indexing: false }));
+  scanCompleted.update((n) => n + 1);
+  void refreshLibrary();
+  return scanned === paths.length;
 }
 
 /** "+ Import photos": choose a folder, then index it. */

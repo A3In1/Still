@@ -171,7 +171,7 @@
   .controls.hidden { opacity: 0; pointer-events: none; }
   button, select { font: inherit; font-size: var(--fs-meta); color: inherit; background: none; border: 0; border-radius: var(--radius-control); cursor: pointer; }
   button { width: 40px; height: 40px; display: flex; align-items: center; justify-content: center; }
-  select { height: 32px; padding: 0 6px; }
+  select { appearance: none; height: 32px; padding: 0 6px; }
   option { color: initial; }
   button:hover, select:hover { background: rgba(255, 255, 255, 0.1); }
   button:focus-visible, select:focus-visible { outline: 2px solid rgba(255, 255, 255, 0.8); outline-offset: 2px; }

@@ -17,7 +17,10 @@ pub mod places;
 pub mod quality;
 pub mod scanner;
 pub mod updates;
+pub mod window;
 
+// Commands that read the catalog are `#[tauri::command(async)]`: a plain one runs on the main thread,
+// where waiting for the catalog while a scan writes to it freezes the window.
 pub struct AppState {
     pub db_conn: Mutex<Option<Connection>>,
     pub indexer: indexing::Indexer,
@@ -82,12 +85,12 @@ use std::sync::{
     Arc,
 };
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_indexed_folders(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     state.indexer.roots()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photo_count(state: State<'_, AppState>) -> Result<i64, String> {
     let guard = state.db_conn.lock().unwrap();
     guard
@@ -251,9 +254,11 @@ fn haversine(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     r * c
 }
 
+/// The `+` keeps SQLite off the photos_timeline index in the two stack lookups. With it, every photo
+/// shown read the whole library, so one page of a large library took seconds.
 const PHOTO_COLUMNS: &str = "id, path, COALESCE(taken_at, mtime), city, country, lat, lng, width, height, size+COALESCE((SELECT partner.size FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),0), COALESCE(media_type,'photo'), duration, COALESCE(fs_mtime_ns,'')||COALESCE((SELECT ':'||partner.fs_mtime_ns FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),''),media_subtype,pair_role,paired_id,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,thumbhash,projection,favorite,archived,trashed_at,stack_id,stack_role,
-    CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND s.available=1 AND s.excluded=0) END,
-    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND s.available=1 AND s.excluded=0)";
+    CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND +s.available=1 AND +s.excluded=0) END,
+    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND +s.available=1 AND +s.excluded=0)";
 /// Everything in the library (People, search); the Timeline additionally hides archived items.
 /// Trashed items have excluded=2, so both exclude them.
 /// Hidden stack members (burst frames, RAW halves) are reached through their cover.
@@ -314,6 +319,22 @@ fn photos_where(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+mod page_tests {
+    #[test]
+    fn a_page_of_photos_does_not_read_the_whole_library_for_each() {
+        let path = std::env::temp_dir().join(format!("still-plan-{}.db", std::process::id()));
+        let conn = super::db::init_db(path.to_str().unwrap()).unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN SELECT {} FROM photos WHERE {} {}", super::PHOTO_COLUMNS, super::VISIBLE, super::TIMELINE);
+        let plan: Vec<String> = conn.prepare(&sql).unwrap().query_map([], |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+        let stacks: Vec<_> = plan.iter().filter(|step| step.contains(" s ")).collect();
+        assert_eq!(stacks.len(), 2, "{plan:#?}");
+        assert!(stacks.iter().all(|step| step.contains("photos_stack")), "{plan:#?}");
+    }
+}
+
 /// Lowercased word tokens, split like FTS5's unicode61 tokenizer.
 fn search_tokens(query: &str) -> Vec<String> {
     query
@@ -336,7 +357,7 @@ fn fts_match(tokens: &[String], column: Option<&str>) -> String {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photos(
     offset: usize,
     limit: usize,
@@ -437,7 +458,7 @@ pub struct TimelineCursor {
 }
 
 /// Keyset page in timeline order; `cursor` is the last photo of the previous page.
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photos_after(
     cursor: Option<TimelineCursor>,
     limit: usize,
@@ -471,7 +492,7 @@ pub struct TimelineDay {
     pub first_ts: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_timeline_summary(state: State<'_, AppState>) -> Result<Vec<TimelineDay>, String> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;
@@ -650,7 +671,7 @@ pub struct SearchSuggestions {
     pub folders: Vec<FolderSuggestion>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search_suggest(query: String, state: State<'_, AppState>) -> Result<SearchSuggestions, String> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;
@@ -1056,6 +1077,9 @@ pub fn run() {
         })
         .setup(|app| {
             media::perf::initialize(app.path().app_log_dir()?);
+            if let Some(window) = app.get_webview_window("main") {
+                window::remember_size(&window);
+            }
             let data_dir = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
             let indexer = indexing::Indexer::new(data_dir, cache_dir.clone())
