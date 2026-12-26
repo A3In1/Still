@@ -775,7 +775,7 @@ impl Indexer {
                 c.execute("INSERT INTO photos(path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,available,fs_mtime_ns)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,lower(hex(randomblob(16))),1,?13)
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,taken_at=excluded.taken_at,city=excluded.city,country=excluded.country,
-                lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,media_type=excluded.media_type,duration=excluded.duration,available=1,fs_mtime_ns=excluded.fs_mtime_ns",
+                lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,media_type=excluded.media_type,duration=excluded.duration,available=1,fs_mtime_ns=excluded.fs_mtime_ns,camera=NULL",
                 params![record.path,record.size,record.mtime,record.taken_at,record.city,record.country,record.lat,record.lng,record.width,record.height,record.media_type,record.duration,before.0]).map_err(err)?;
                 c.execute("UPDATE photos SET media_subtype=CASE WHEN pair_role='still' THEN 'live' ELSE ?2 END,content_id=?3,frame_count=?4,anim_duration_ms=?5,motion_offset=?6,motion_length=?7,still_time_ms=?8,color_profile=?9 WHERE path=?1",
                 params![name,rich.media_subtype,rich.content_id,rich.frame_count,rich.anim_duration_ms,rich.motion_offset,rich.motion_length,rich.still_time_ms,rich.color_profile]).map_err(err)?;
