@@ -162,7 +162,7 @@ pub fn regroup(conn: &Connection, dir: &Path) -> Result<()> {
     let mut cameras = Vec::new();
     for (row, stored) in rows.iter_mut() {
         if row.camera.is_none() && near.contains(&stem(&row.path)) {
-            let details = crate::media::metadata::details(&dir.join(&row.path), false);
+            let details = crate::paths::inside(dir, &row.path).map(|p| crate::media::metadata::details(&p, false)).unwrap_or_default();
             let model = details["model"].as_str().unwrap_or("").trim().to_string();
             cameras.push((stored.0, model.clone()));
             row.camera = Some(model);
