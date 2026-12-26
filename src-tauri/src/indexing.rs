@@ -11,7 +11,8 @@ use std::{
 // 4: re-parse once so existing files get photos.projection (360° detection).
 // 5: EXIF dates are read at all (the kamadak display format was never parsed) and as local time, not UTC.
 // 6: OffsetTimeOriginal is applied to EXIF dates.
-pub const PARSER_VERSION: i64 = 6;
+// 8: EXIF that breaks a rule somewhere still gives its date and place. (7 is taken by another change.)
+pub const PARSER_VERSION: i64 = 8;
 /// Bump when project() copies new columns; every folder is then projected in full once.
 // 5: stack_id/stack_role (stacks.rs).
 const PROJECTION: i64 = 5;

@@ -34,6 +34,16 @@ unsafe extern "C" {
     fn gphotos_details(path: *const std::ffi::c_char, video: i32) -> *mut std::ffi::c_char;
 }
 /// Camera, lens, exposure and codec details for the info panel; absent keys are unknown.
+/// A file's EXIF, keeping every field that can be read. Many editors and some cameras write EXIF
+/// that breaks a rule somewhere; that must not cost the photo its date and place.
+pub fn read_exif(source: &mut (impl std::io::BufRead + std::io::Seek)) -> Option<exif::Exif> {
+    exif::Reader::new()
+        .continue_on_error(true)
+        .read_from_container(source)
+        .or_else(|e| e.distill_partial_result(|_| {}))
+        .ok()
+}
+
 pub fn details(path: &Path, video: bool) -> serde_json::Value {
     #[cfg(target_os = "macos")]
     if let Ok(path) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) {
@@ -62,7 +72,7 @@ fn exif_details(path: &Path) -> serde_json::Value {
     use exif::{In, Tag, Value};
     let mut out = serde_json::Map::new();
     let Some(exif) = std::fs::File::open(path).ok().and_then(|file| {
-        exif::Reader::new().read_from_container(&mut std::io::BufReader::new(file)).ok()
+        read_exif(&mut std::io::BufReader::new(file))
     }) else {
         return serde_json::Value::Object(out);
     };
