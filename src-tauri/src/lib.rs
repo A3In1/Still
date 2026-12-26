@@ -981,11 +981,11 @@ async fn rename_image(
         }
         let local = indexing::open_folder(dir)?;
         let partner: Option<String> = local.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id WHERE p.path=?1", [p.file_name().unwrap().to_string_lossy()], |r|r.get(0)).unwrap_or(None);
-        let partner_move = partner.map(|old| {
-            let old=dir.join(old);
+        let partner_move = partner.map(|old| -> Result<_, String> {
+            let old=paths::inside(dir, &old)?;
             let new=dir.join(format!("{}.{}", new_path.file_stem().unwrap().to_string_lossy(),old.extension().unwrap_or_default().to_string_lossy()));
-            (old,new)
-        });
+            Ok((old,new))
+        }).transpose()?;
         if partner_move.as_ref().map(|(_,new)|new.exists() || new==&new_path).unwrap_or(false) {return Err("The paired video destination already exists".into());}
         let tx=local.unchecked_transaction().map_err(|e|e.to_string())?;
         std::fs::rename(p, &new_path).map_err(|e| e.to_string())?;
@@ -1017,12 +1017,15 @@ async fn rename_image(
 /// Removes a photo and its paired partner from the folder index (and disk); the caller wraps it in a transaction.
 /// `name` is relative to `dir`.
 pub(crate) fn remove_photo(local: &Connection, dir: &std::path::Path, name: &str, delete_from_disk: bool) -> Result<(), String> {
-    let partner:Option<String>=local.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id WHERE p.path=?1",[name],|r|r.get(0)).unwrap_or(None);
+    // Only a partner in the same state goes along: deleting from the Trash never reaches a file outside it.
+    let partner:Option<String>=local.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id AND q.excluded=p.excluded WHERE p.path=?1",[name],|r|r.get(0)).unwrap_or(None);
     let mut files=vec![name.to_string()];if let Some(partner)=partner{files.push(partner);}
     if delete_from_disk {
         // Stage both files first so a permission error on the second leaves the pair intact.
         let mut staged=Vec::new();
-        for file in files.iter().map(|f|dir.join(f)).filter(|f|f.exists()) {
+        // Checked before anything moves: the names come from the folder's index, which may not be the user's own.
+        let on_disk=files.iter().map(|f|paths::inside(dir,f)).collect::<Result<Vec<_>,_>>()?;
+        for file in on_disk.into_iter().filter(|f|f.exists()) {
             let temp=media::cache::temporary(&file);
             if let Err(e)=std::fs::rename(&file,&temp) {
                 for (original,temp) in staged.iter().rev(){std::fs::rename(temp,original).map_err(|r|format!("Delete failed: {e}; rollback failed: {r}"))?;}
