@@ -1,8 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { isMac } from '../../platform';
   import { invoke, convertFileSrc } from '@tauri-apps/api/core';
   import type { Photo } from '../../types';
-  import { isMac } from '../../platform';
   export let photo: Photo;
   export let src: string;
   let video: HTMLVideoElement;
