@@ -2,6 +2,7 @@
   import { onMount } from 'svelte';
   import { invoke, convertFileSrc } from '@tauri-apps/api/core';
   import type { Photo } from '../../types';
+  import { videoSource } from '../../videoSource';
   export let photo: Photo;
   export let src: string;
   let video: HTMLVideoElement;
@@ -23,7 +24,7 @@
 <div class="animation">
   {#if derivative}
     <!-- svelte-ignore a11y-media-has-caption -->
-    <video bind:this={video} src={derivative} autoplay loop muted playsinline on:loadeddata={() => video.requestVideoFrameCallback?.(measure)} on:error={() => error = 'Animation playback failed.'}></video>
+    <video bind:this={video} use:videoSource={derivative} autoplay loop muted playsinline on:loadeddata={() => video.requestVideoFrameCallback?.(measure)} on:error={() => error = 'Animation playback failed.'}></video>
     <div class="controls" role="toolbar" tabindex="-1" aria-label="Animation controls" on:pointerdown|stopPropagation><button on:click={toggle}>Play / pause</button><select aria-label="Animation speed" bind:value={speed} on:change={() => video.playbackRate = speed}><option value={0.5}>0.5×</option><option value={1}>1×</option><option value={2}>2×</option></select></div>
   {:else}<img {src} alt="Animation" draggable="false" />{/if}
   {#if error}<p role="status">{error}</p>{/if}

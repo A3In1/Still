@@ -1,5 +1,6 @@
 <script lang="ts">
   // Full-screen view of the photo (or video frame) that contains a face.
+  import { videoSource } from '../../videoSource';
   import { invoke } from '@tauri-apps/api/core';
   import { fade } from 'svelte/transition';
   import { mediaUrl } from '../../previews';
@@ -32,7 +33,7 @@
   {#if src}
     {#if video}
       <!-- svelte-ignore a11y_media_has_caption -->
-      <video {src} controls playsinline on:loadedmetadata={(e) => { e.currentTarget.currentTime = (face.frame_ms || 0) / 1000; e.currentTarget.pause(); }}></video>
+      <video use:videoSource={src} controls playsinline on:loadedmetadata={(e) => { e.currentTarget.currentTime = (face.frame_ms || 0) / 1000; e.currentTarget.pause(); }}></video>
     {:else}<img {src} alt="Full view" />{/if}
   {:else}<p>Loading photo…</p>{/if}
 </div>
