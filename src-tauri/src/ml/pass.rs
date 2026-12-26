@@ -37,31 +37,36 @@ pub fn schedule(app: &tauri::AppHandle) {
     });
 }
 
-type Row = (i64, String, Option<String>, bool, bool);
+type Row = (i64, String, Option<String>, bool, bool, i64);
 
 fn run(app: &tauri::AppHandle) -> Result<()> {
     let state = app.state::<AppState>();
     let dir = model_dir(app)?;
     let (mut ocr, mut embedder): (Option<Ocr>, Option<Embedder>) = (None, None);
+    // Keyset cursor (time, id) of the last row seen, so photos that were skipped are not read again
+    // and again. `schedule` starts a new walk when the library changes.
+    let mut cursor = (i64::MAX, i64::MAX);
     loop {
         let rows: Vec<Row> = {
             let guard = state.db_conn.lock().unwrap();
             let Some(conn) = guard.as_ref() else { return Ok(()) };
             let rows = conn
-                .prepare(&format!("SELECT id,path,fs_mtime_ns,ocr_text IS NULL,dupvec IS NULL FROM photos
+                .prepare(&format!("SELECT id,path,fs_mtime_ns,ocr_text IS NULL,dupvec IS NULL,COALESCE(taken_at,mtime) FROM photos
                     WHERE (ocr_text IS NULL OR dupvec IS NULL) AND media_type='photo' AND {}
+                    AND COALESCE(taken_at,mtime)<=?1 AND (COALESCE(taken_at,mtime)<?1 OR id<?2)
                     ORDER BY COALESCE(taken_at,mtime) DESC,id DESC LIMIT 16", crate::LIBRARY))
                 .map_err(err)?
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
+                .query_map(params![cursor.0, cursor.1], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)))
                 .map_err(err)?
                 .collect::<rusqlite::Result<_>>()
                 .map_err(err);
             rows?
         };
-        if rows.is_empty() {
+        let Some(last) = rows.last() else {
             return Ok(());
-        }
-        for (id, path, rev, need_text, need_vec) in rows {
+        };
+        cursor = (last.5, last.0);
+        for (id, path, rev, need_text, need_vec, _) in rows {
             let decoded = crate::media::decode::open_oriented(Path::new(&path), Some(EDGE));
             let (text, vec) = match decoded {
                 Ok(img) => {
@@ -85,6 +90,8 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
                     };
                     (text, vec)
                 }
+                // The drive was unplugged: marking the photo as tried would hide its text for good.
+                Err(_) if !Path::new(&path).exists() => continue,
                 Err(_) => (need_text.then(String::new), need_vec.then(Vec::new)),
             };
             let guard = state.db_conn.lock().unwrap();
