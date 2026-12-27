@@ -109,6 +109,7 @@
       if (!alive) return;
       useDefaultIcons(L);
       map = L.map(node, { zoomControl: false, dragging: false, scrollWheelZoom: false, doubleClickZoom: false, boxZoom: false, keyboard: false, touchZoom: false }).setView(at, 12);
+      map.attributionControl.setPrefix(false); // its link would leave the app
       L.tileLayer(TILES, { attribution: '© OpenStreetMap' }).addTo(map);
       marker = L.marker(at).addTo(map);
     });
@@ -173,6 +174,7 @@
       const L = await import('leaflet');
       useDefaultIcons(L);
       leafletMap = L.map(mapContainer).setView([editLat || 20, editLng || 77], editLat ? 13 : 4);
+      leafletMap.attributionControl.setPrefix(false);
       L.tileLayer(TILES, { attribution: '© OpenStreetMap' }).addTo(leafletMap);
       leafletMarker = L.marker([editLat || 20, editLng || 77], { draggable: true }).addTo(leafletMap);
       leafletMarker.on('dragend', () => { const p = leafletMarker.getLatLng(); editLat = p.lat; editLng = p.lng; });
