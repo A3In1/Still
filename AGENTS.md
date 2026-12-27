@@ -52,6 +52,7 @@ The Command Deck server has Node but **no Rust toolchain**. On the server, run `
 | Workflow | Runs on | What it does |
 |---|---|---|
 | `ci.yml` | PRs, pushes to `main` | `npm run check` + `cargo test` on macOS, Windows and Ubuntu, plus `npm test` on Ubuntu only. |
+| `ci-retry.yml` | failed `CI` runs | Re-runs the failed jobs (at most twice) only when every job that did not pass never got a runner, e.g. no free macOS runner. Real failures stay red. Logic: `scripts/ci-retry.mjs`, tested by `tests/ci-retry.test.mjs`. |
 | `pages.yml` | pushes to `main` that touch `site/**` | Deploys `site/` to GitHub Pages. |
 | `release.yml` | `v*` tags | `tauri-action` builds a **draft** release with signed updater files and `latest.json`. |
 
