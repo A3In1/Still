@@ -3,12 +3,15 @@
 //! A trashed file moves to `<folder>/.data/trash/`; its row keeps living with `excluded=2`, `path`
 //! pointing at the trash copy and `original_path` at where it came from. The scanner never enters
 //! `.data` and only marks `excluded=0` rows missing, so trashed rows are left alone.
-use crate::{indexing, AppState, PhotoRecord};
+use crate::{
+    indexing,
+    paths::{inside, TRASH_DIR},
+    AppState, PhotoRecord,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{collections::BTreeMap, path::Path};
 use tauri::{AppHandle, Emitter, Manager};
 
-const TRASH_DIR: &str = ".data/trash";
 const TRASH_DAYS: i64 = 30;
 
 type Result<T> = std::result::Result<T, String>;
@@ -320,7 +323,7 @@ fn trash(local: &Connection, dir: &Path, names: &[String], at: i64) -> Result<Ve
             // Row ids are never reused, so "<id>-<name>" cannot clash; both halves share the prefix.
             for file in std::iter::once(name.clone()).chain(partner) {
                 let dest = format!("{TRASH_DIR}/{id}-{file}");
-                let (from, to) = (dir.join(&file), dir.join(&dest));
+                let (from, to) = (inside(dir, &file)?, inside(dir, &dest)?);
                 if to.exists() {
                     return Err(format!("{} is already in the Trash", to.display()));
                 }
@@ -385,7 +388,7 @@ fn restore(local: &Connection, dir: &Path, names: &[String]) -> Result<Vec<Strin
                 .ok_or("No free name to restore to")?;
             for (i, (current, original)) in files.iter().enumerate() {
                 let target = numbered_name(original, n);
-                let (from, to) = (dir.join(current), dir.join(&target));
+                let (from, to) = (inside(dir, current)?, inside(dir, &target)?);
                 std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
                 moved.push((from, to));
                 tx.execute(
@@ -458,5 +461,52 @@ mod tests {
         assert!(dir.join("IMG (1).HEIC").exists() && dir.join("IMG (1).MOV").exists());
         assert_eq!(std::fs::read_to_string(dir.join("IMG.HEIC")).unwrap(), "new");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder's `.data/library.db` can come from anyone (a USB stick, a zip, a shared drive). Rows
+    /// in it that point outside the folder must never reach a file operation.
+    #[test]
+    fn index_rows_cannot_reach_files_outside_the_folder() {
+        let base = std::env::temp_dir().join(format!("still-escape-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("photos");
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = base.join("secret.txt");
+        std::fs::write(&secret, "keep me").unwrap();
+        let absolute = crate::paths::text(&secret).unwrap();
+        let local = indexing::open_folder(&dir).unwrap();
+        for path in ["../secret.txt", ".data/trash/../../../secret.txt", absolute.as_str()] {
+            local.execute("DELETE FROM photos", []).unwrap();
+            local
+                .execute("INSERT INTO photos(path,portable_id,excluded,trashed_at,original_path) VALUES(?1,'x',2,1,'back.jpg')", [path])
+                .unwrap();
+            assert!(delete(&local, &dir, &[path.into()]).is_err(), "delete {path}");
+            assert!(restore(&local, &dir, &[path.into()]).is_err(), "restore from {path}");
+            local.execute("UPDATE photos SET excluded=0", []).unwrap();
+            assert!(trash(&local, &dir, &[path.into()], 1).is_err(), "trash {path}");
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep me", "{path}");
+        }
+        // Restoring to a place outside the folder is refused too, and the trashed file stays put.
+        std::fs::create_dir_all(dir.join(TRASH_DIR)).unwrap();
+        std::fs::write(dir.join(TRASH_DIR).join("1-a.jpg"), "photo").unwrap();
+        local.execute("DELETE FROM photos", []).unwrap();
+        local
+            .execute("INSERT INTO photos(path,portable_id,excluded,trashed_at,original_path) VALUES('.data/trash/1-a.jpg','x',2,1,'../planted.jpg')", [])
+            .unwrap();
+        assert!(restore(&local, &dir, &[".data/trash/1-a.jpg".into()]).is_err());
+        assert!(!base.join("planted.jpg").exists() && dir.join(TRASH_DIR).join("1-a.jpg").exists());
+        // A row naming an outside file as its Live Photo partner takes nothing with it.
+        local.execute("DELETE FROM photos", []).unwrap();
+        local
+            .execute_batch("INSERT INTO photos(id,path,portable_id,excluded,trashed_at,paired_id) VALUES(101,'.data/trash/1-a.jpg','x',2,1,102),(102,'../secret.txt','y',2,1,101)")
+            .unwrap();
+        assert!(delete(&local, &dir, &[".data/trash/1-a.jpg".into()]).is_err());
+        assert!(secret.exists());
+        // Nor does deleting a trashed photo take a partner that is still in the library.
+        std::fs::write(dir.join("clip.mov"), "video").unwrap();
+        local.execute("UPDATE photos SET path='clip.mov',excluded=0 WHERE id=102", []).unwrap();
+        delete(&local, &dir, &[".data/trash/1-a.jpg".into()]).unwrap();
+        assert!(!dir.join(TRASH_DIR).join("1-a.jpg").exists() && dir.join("clip.mov").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

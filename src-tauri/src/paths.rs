@@ -30,6 +30,51 @@ fn slashes(s: &str) -> String {
     s.replace('\\', "/")
 }
 
+/// Where Still keeps trashed files, inside each folder.
+pub const TRASH_DIR: &str = ".data/trash";
+
+/// The file an index row names: `dir/IMG.jpg`, or `dir/.data/trash/7-IMG.jpg` for a trashed one.
+///
+/// A folder's index travels with the folder (USB stick, zip, shared drive), so its rows are
+/// untrusted. A row like `../../.ssh/id_rsa`, an absolute path, or a trash folder that is a link to
+/// somewhere else would otherwise let it move or delete files outside the folder. Use this, never
+/// `dir.join(name)`, for a name that comes from a folder index.
+pub fn inside(dir: &Path, name: &str) -> Result<PathBuf, String> {
+    use std::path::Component;
+    let refuse = || format!("The index of {} names a file outside it: {name}", dir.display());
+    let (parent, file) = match name.strip_prefix(TRASH_DIR).and_then(|rest| rest.strip_prefix('/')) {
+        Some(file) => {
+            // Also true for Windows junctions.
+            if dir.join(".data").is_symlink() || dir.join(TRASH_DIR).is_symlink() {
+                return Err(format!("The Trash of {} is a link to another place", dir.display()));
+            }
+            (dir.join(TRASH_DIR), file)
+        }
+        None => (dir.to_path_buf(), name),
+    };
+    let mut parts = Path::new(file).components();
+    match (parts.next(), parts.next()) {
+        (Some(Component::Normal(only)), None) if only.to_str() == Some(file) => Ok(parent.join(only)),
+        _ => Err(refuse()),
+    }
+}
+
+/// Whether `path`, built by joining an index name to `dir`, is a file `inside` allows.
+pub fn in_folder(dir: &Path, path: &Path) -> bool {
+    path.strip_prefix(dir).ok().and_then(Path::to_str).is_some_and(|name| inside(dir, name).is_ok())
+}
+
+/// `inside` as an SQL condition on `column`, for reading a folder index into the catalog.
+pub fn inside_sql(column: &str) -> String {
+    let plain = |c: &str| {
+        let windows = if cfg!(windows) { format!(" AND instr({c},'\\')=0 AND instr({c},':')=0") } else { String::new() };
+        format!("({c} NOT IN ('','.','..') AND instr({c},'/')=0{windows})")
+    };
+    let prefix = format!("{TRASH_DIR}/");
+    let n = prefix.len();
+    format!("({} OR (substr({column},1,{n})='{prefix}' AND {}))", plain(column), plain(&format!("substr({column},{})", n + 1)))
+}
+
 /// Hides `dir` in Explorer (dot folders are already hidden on macOS and Linux).
 pub fn hide(dir: &Path) {
     #[cfg(windows)]
@@ -70,6 +115,37 @@ mod tests {
         for name in ["IMG_1234.JPG", "2024", "My.Holiday.jpg"] {
             assert!(!skipped(OsStr::new(name)), "{name}");
         }
+    }
+
+    /// The Rust check and the SQL one must agree, or a row could be shown but not handled safely.
+    #[test]
+    fn index_names_stay_inside_their_folder() {
+        let dir = std::env::temp_dir().join(format!("still-inside-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join(TRASH_DIR)).unwrap();
+        let sql = rusqlite::Connection::open_in_memory().unwrap();
+        let in_sql = |name: &str| -> bool { sql.query_row(&format!("SELECT {}", inside_sql("?1")), [name], |r| r.get(0)).unwrap() };
+        for name in ["IMG_1.jpg", "..odd name.jpg", ".data/trash/7-IMG_1.jpg", "é (1).HEIC"] {
+            assert_eq!(inside(&dir, name).unwrap(), dir.join(name));
+            assert!(in_sql(name), "{name}");
+        }
+        for name in ["", ".", "..", "../a.jpg", "sub/a.jpg", "/etc/passwd", "a.jpg/", "./a.jpg", ".data/library.db",
+            ".data/trash/", ".data/trash/..", ".data/trash/../library.db", ".data/trash//etc/passwd"] {
+            assert!(inside(&dir, name).is_err(), "{name}");
+            assert!(!in_sql(name), "{name}");
+        }
+        #[cfg(windows)]
+        for name in ["..\\a.jpg", "C:\\a.jpg", "C:a.jpg", "sub\\a.jpg"] {
+            assert!(inside(&dir, name).is_err(), "{name}");
+            assert!(!in_sql(name), "{name}");
+        }
+        #[cfg(unix)]
+        {
+            std::fs::remove_dir(dir.join(TRASH_DIR)).unwrap();
+            std::os::unix::fs::symlink(std::env::temp_dir(), dir.join(TRASH_DIR)).unwrap();
+            assert!(inside(&dir, ".data/trash/7-IMG_1.jpg").is_err(), "a linked trash folder");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

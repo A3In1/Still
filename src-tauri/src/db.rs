@@ -4,6 +4,10 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
     let conn = Connection::open(db_path)?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
+    // A folder's index can come from someone else: triggers and views stored in it may not call
+    // functions with side effects, and nothing may rewrite the schema directly.
+    conn.pragma_update(None, "trusted_schema", "OFF")?;
+    conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)?;
     // WAL mode for performance
     conn.pragma_update(None, "journal_mode", "WAL")?;
     // WAL keeps transactions atomic; NORMAL avoids syncing each metadata batch.
