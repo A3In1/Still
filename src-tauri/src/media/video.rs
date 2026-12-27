@@ -27,23 +27,68 @@ pub fn frame(path: &Path, output: &Path, ms: i64, edge: u32) -> Result<()> {
     }
 }
 
-/// Duration, size, capture time, place and Live Photo id of a video, read with `ffprobe` (it ships
-/// with ffmpeg). Fills what AVFoundation gives on macOS; `None` when ffprobe is missing or fails.
+/// An `ffmpeg` or `ffprobe` command for a file from the library, which may be damaged or hostile.
+/// It may only open local files in the containers Still indexes: a playlist renamed to `.mp4` would
+/// otherwise make ffmpeg open whatever other files it lists.
 #[cfg(not(target_os = "macos"))]
-pub fn ffprobe(path: &Path) -> Option<super::metadata::Metadata> {
-    let mut command = std::process::Command::new("ffprobe");
+fn tool(name: &str) -> std::process::Command {
+    let mut command = std::process::Command::new(name);
     command
-        .args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams", "-select_streams", "v:0"])
-        .arg(path)
+        .args(["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,avi,mpegts,mpeg,mpegvideo,h264,hevc,flv,asf,ogg"])
         .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
     }
-    let output = command.output().ok().filter(|o| o.status.success())?;
-    let json: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    command
+}
+
+/// Longest one video may keep ffmpeg busy. Without a limit, one bad file stops the whole scan.
+#[cfg(not(target_os = "macos"))]
+const TOOL_LIMIT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Runs `command` for at most `limit`. `Ok(None)` when it failed or was stopped, else its output.
+#[cfg(not(target_os = "macos"))]
+fn run_tool(command: &mut std::process::Command, limit: std::time::Duration) -> std::io::Result<Option<Vec<u8>>> {
+    let mut child = command.spawn()?;
+    // Read on another thread, so a full pipe never blocks the tool.
+    let reader = child.stdout.take().map(|mut out| {
+        std::thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let _ = std::io::Read::read_to_end(&mut out, &mut bytes);
+            bytes
+        })
+    });
+    let end = std::time::Instant::now() + limit;
+    let status = loop {
+        match child.try_wait()? {
+            Some(status) => break Some(status),
+            None if std::time::Instant::now() >= end => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break None;
+            }
+            None => std::thread::sleep(std::time::Duration::from_millis(5)),
+        }
+    };
+    let bytes = reader.and_then(|r| r.join().ok()).unwrap_or_default();
+    Ok(status.filter(|s| s.success()).map(|_| bytes))
+}
+
+/// Duration, size, capture time, place and Live Photo id of a video, read with `ffprobe` (it ships
+/// with ffmpeg). Fills what AVFoundation gives on macOS; `None` when ffprobe is missing or fails.
+#[cfg(not(target_os = "macos"))]
+pub fn ffprobe(path: &Path) -> Option<super::metadata::Metadata> {
+    let mut command = tool("ffprobe");
+    command
+        .args(["-print_format", "json", "-show_format", "-show_streams", "-select_streams", "v:0"])
+        .arg(path)
+        .stdout(std::process::Stdio::piped());
+    let output = run_tool(&mut command, TOOL_LIMIT).ok()??;
+    let json: serde_json::Value = serde_json::from_slice(&output).ok()?;
     Some(parse_ffprobe(&json))
 }
 
@@ -109,29 +154,18 @@ fn iso6709(value: &str) -> Option<(f64, f64)> {
 /// on PATH: Windows and Linux have no built-in decoder here yet. No console window on Windows.
 #[cfg(not(target_os = "macos"))]
 pub fn ffmpeg_frame(path: &Path, output: &Path, ms: i64, edge: u32) -> Result<()> {
-    let mut command = std::process::Command::new("ffmpeg");
+    let mut command = tool("ffmpeg");
     command
-        .args(["-v", "error", "-ss", &format!("{:.3}", ms.max(0) as f64 / 1000.0), "-i"])
+        .args(["-ss", &format!("{:.3}", ms.max(0) as f64 / 1000.0), "-i"])
         .arg(path)
         .args(["-frames:v", "1"]);
     if edge > 0 {
         command.args(["-vf", &format!("scale={edge}:{edge}:force_original_aspect_ratio=decrease")]);
     }
     // The temporary name ends in .pending.jpg; ffmpeg picks the image encoder from it.
-    command
-        .args(["-q:v", "3", "-y"])
-        .arg(output)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    match command.status() {
-        Ok(status) if status.success() && output.is_file() => Ok(()),
+    command.args(["-q:v", "3", "-y"]).arg(output);
+    match run_tool(&mut command, TOOL_LIMIT) {
+        Ok(Some(_)) if output.is_file() => Ok(()),
         Ok(_) => Err("Could not read a frame from this video".into()),
         Err(_) => Err("Video frames need ffmpeg, which is not installed".into()),
     }
@@ -462,6 +496,37 @@ pub fn animation_samples(path: &Path, duration: i64) -> Vec<i64> {
 
 #[cfg(all(test, not(target_os = "macos")))]
 mod ffprobe_tests {
+    /// Skipped where ffmpeg is not installed (Still runs without it too).
+    #[test]
+    fn a_playlist_named_mp4_opens_nothing_else() {
+        let dir = std::env::temp_dir().join(format!("still-ffmpeg-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real.mp4");
+        let made = std::process::Command::new("ffmpeg")
+            .args(["-v", "error", "-y", "-f", "lavfi", "-i", "testsrc=size=64x48:rate=10:duration=1", "-pix_fmt", "yuv420p"])
+            .arg(&real)
+            .status();
+        if made.is_ok_and(|s| s.success()) {
+            std::fs::write(dir.join("list.mp4"), "ffconcat version 1.0\nfile real.mp4\n").unwrap();
+            super::ffmpeg_frame(&real, &dir.join("a.jpg"), 0, 32).unwrap();
+            assert!(super::ffprobe(&real).is_some_and(|m| m.anim_duration_ms == Some(1000)));
+            assert!(super::ffmpeg_frame(&dir.join("list.mp4"), &dir.join("b.jpg"), 0, 32).is_err());
+            assert!(super::ffprobe(&dir.join("list.mp4")).is_none());
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_tool_is_stopped() {
+        let start = std::time::Instant::now();
+        let mut stuck = std::process::Command::new("sleep");
+        stuck.arg("30").stdout(std::process::Stdio::piped());
+        assert_eq!(super::run_tool(&mut stuck, std::time::Duration::from_millis(100)).unwrap(), None);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5));
+    }
+
     #[test]
     fn reads_live_photo_video_fields() {
         let json = serde_json::json!({
