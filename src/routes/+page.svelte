@@ -21,8 +21,9 @@
   import { clearSamples } from '$lib/components/shell/samples';
   import { deriveDays } from '$lib/components/shell/justify';
   import {
-    scanPath, scanFolder, importPhotos, rememberPath, libraryStats, timelineSummary, scanCompleted, startStatusListeners
+    scanPath, scanFolder, importState, importPhotos, rememberPath, libraryStats, timelineSummary, scanCompleted, startStatusListeners
   } from '$lib/components/shell/library';
+  import { showToast } from '$lib/actions';
   import { formatCount } from '$lib/utils';
   import type { Photo, PhotoCursor, PhotosTab, JumpTarget, TimelineDay } from '$lib/types';
 
@@ -210,7 +211,9 @@
   async function chooseFirstFolder(path: string) {
     isFirstRun = false;
     viewMode = 'photos';
-    await scanFolder(path);
+    if (await scanFolder(path)) return;
+    showToast({ text: `Couldn’t open that folder: ${$importState.error}` });
+    isFirstRun = allPhotos.length === 0;
   }
 
   // ---- Derived header text -----------------------------------------------------------------------
