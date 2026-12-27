@@ -3,6 +3,7 @@
   // Host usage over a plain list:
   //   {#if show}<Slideshow photo={items[i]} next={items[i + 1]} hasNext={i < items.length - 1}
   //     onNext={() => i++} onPrev={() => (i = Math.max(0, i - 1))} onExit={() => (show = false)} />{/if}
+  import { videoSource } from '../videoSource';
   import { onMount, onDestroy } from 'svelte';
   import { fade } from 'svelte/transition';
   import { invoke, convertFileSrc } from '@tauri-apps/api/core';
@@ -127,7 +128,7 @@
       <div class="slide" transition:fade={{ duration: 700 }}>
         {#if slide.video}
           <!-- svelte-ignore a11y-media-has-caption -->
-          <video src={slide.src} playsinline on:loadeddata={(e) => { video = e.currentTarget; start(); }} on:ended={(e) => e.currentTarget === video && advance()} on:error={advance}></video>
+          <video use:videoSource={slide.src} playsinline on:loadeddata={(e) => { video = e.currentTarget; start(); }} on:ended={(e) => e.currentTarget === video && advance()} on:error={advance}></video>
         {:else}
           <img src={slide.src} alt="" draggable="false" />
         {/if}

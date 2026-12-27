@@ -5,6 +5,7 @@ const platform = typeof navigator !== 'undefined' ? navigator.platform : '';
 
 export const isMac = /Mac|iPhone|iPad/.test(platform);
 export const isWindows = /Win/.test(platform);
+export const isLinux = /Linux/.test(platform);
 
 /** Label of the shortcut modifier: ⌘ on Mac, Ctrl on Windows and Linux. */
 export const modKey = isMac ? '⌘' : 'Ctrl';

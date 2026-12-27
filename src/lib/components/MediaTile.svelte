@@ -7,6 +7,7 @@
   import { invoke, convertFileSrc } from '@tauri-apps/api/core';
   import { mediaSettings, loadMediaSettings } from '../mediaSettings';
   import type { Photo } from '../types';
+  import { videoSource } from '../videoSource';
   export let photo: Photo;
   let el: HTMLElement;
   let visible = false;
@@ -32,7 +33,7 @@
 </script>
 <!-- svelte-ignore a11y-no-static-element-interactions -->
 <div bind:this={el} class="overlay" on:mouseenter={() => hovered = true} on:mouseleave={() => hovered = false}>
-  {#if src}<!-- svelte-ignore a11y-media-has-caption --><video {src} autoplay muted loop={!live} playsinline on:error={stop}></video>{/if}
+  {#if src}<!-- svelte-ignore a11y-media-has-caption --><video use:videoSource={src} autoplay muted loop={!live} playsinline on:error={stop}></video>{/if}
   <span>{live ? (photo.live_effect === 'off' ? '◎ LIVE OFF' : '◎ LIVE') : photo.path.toLowerCase().endsWith('.gif') ? 'GIF' : 'ANIMATED'}</span>
 </div>
 <style>.overlay{position:absolute;inset:0}video{width:100%;height:100%;object-fit:cover}span{position:absolute;left:8px;bottom:8px;color:#fff;font-size:var(--fs-label);font-weight:600;letter-spacing:0.04em;text-shadow:0 0 6px rgba(0,0,0,0.6);pointer-events:none}</style>
