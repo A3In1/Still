@@ -11,8 +11,10 @@ use std::{
 // 4: re-parse once so existing files get photos.projection (360° detection).
 // 5: EXIF dates are read at all (the kamadak display format was never parsed) and as local time, not UTC.
 // 6: OffsetTimeOriginal is applied to EXIF dates.
-// 8: EXIF that breaks a rule somewhere still gives its date and place. (7 is taken by another change.)
-pub const PARSER_VERSION: i64 = 8;
+// 7: HEIF brands past byte 64 or outside the old list (`heif`, `hevm`, …) are photos, not videos.
+// 8: EXIF that breaks a rule somewhere still gives its date and place.
+// 9: re-parse once more for 7, because builds with 8 still had the old HEIF sniff.
+pub const PARSER_VERSION: i64 = 9;
 /// Bump when project() copies new columns; every folder is then projected in full once.
 // 5: stack_id/stack_role (stacks.rs).
 // 6: rows naming files outside their folder are left out.
@@ -1032,6 +1034,47 @@ mod tests {
             .collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(paths, vec![crate::paths::text(&root.join("a.jpg")).unwrap()]);
         drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn rescan_turns_heic_stored_as_video_by_parser_6_back_into_a_photo() {
+        // STILL-13: parser 6 sniffed HEIFs with a `heif` major brand as video. Their stat does not
+        // change, so only a parser version bump makes the next scan look at them again.
+        let base = std::env::temp_dir().join(format!("still-index-heic-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("photos");
+        std::fs::create_dir_all(&root).unwrap();
+        let mut heic = 20u32.to_be_bytes().to_vec();
+        heic.extend_from_slice(b"ftypheif\0\0\0\0miaf");
+        heic.extend_from_slice(&[0; 64]);
+        std::fs::write(root.join("IMG_1.HEIC"), heic).unwrap();
+
+        let indexer = Indexer::new(base.join("data"), base.join("cache")).unwrap();
+        let conn = db::init_db(base.join("cache/catalog.db").to_str().unwrap()).unwrap();
+        prepare_search(&conn).unwrap();
+        let catalog = Mutex::new(Some(conn));
+        let root = crate::paths::canonicalize(&root).unwrap();
+        let media_type = || -> String {
+            open_folder(&root)
+                .unwrap()
+                .query_row("SELECT media_type FROM photos WHERE path LIKE '%IMG_1.HEIC'", [], |r| r.get(0))
+                .unwrap()
+        };
+
+        let report = indexer.scan(&root, &catalog, |_| {});
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(media_type(), "photo");
+
+        // The state an older build left behind.
+        let folder = open_folder(&root).unwrap();
+        folder.execute("UPDATE photos SET media_type='video'", []).unwrap();
+        folder.execute("UPDATE file_state SET parser_version=6", []).unwrap();
+        drop(folder);
+
+        let report = indexer.scan(&root, &catalog, |_| {});
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        assert_eq!(media_type(), "photo");
         let _ = std::fs::remove_dir_all(&base);
     }
 }
