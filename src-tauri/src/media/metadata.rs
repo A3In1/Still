@@ -146,6 +146,9 @@ pub fn read_exif(source: &mut (impl std::io::BufRead + std::io::Seek)) -> Option
 }
 
 pub fn details(path: &Path, video: bool) -> serde_json::Value {
+    super::guard::file(|| read_details(path, video)).unwrap_or_default()
+}
+fn read_details(path: &Path, video: bool) -> serde_json::Value {
     #[cfg(target_os = "macos")]
     if let Ok(path) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) {
         unsafe {
@@ -290,6 +293,9 @@ pub fn volume(path: &Path) -> Option<(u64, u64)> {
     }
 }
 pub fn probe(path: &Path, video: bool) -> Metadata {
+    super::guard::file(|| read_metadata(path, video)).unwrap_or_default()
+}
+fn read_metadata(path: &Path, video: bool) -> Metadata {
     let mut meta = Metadata::default();
     #[cfg(target_os = "macos")]
     if let Ok(path) = std::ffi::CString::new(path.to_string_lossy().as_bytes()) {

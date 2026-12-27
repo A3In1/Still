@@ -23,6 +23,7 @@ const PHOTO_EXTS: &[&str] = &[
 const VIDEO_EXTS: &[&str] = &["mp4", "mov", "avi", "mkv", "webm", "m4v", "3gp", "ts"];
 const THUMB_SIZE: u32 = 512;
 /// Versioned independently of face inputs because preview decoding may change.
+/// Also listed in the asset protocol scope in tauri.conf.json.
 pub const THUMB_DIR: &str = "thumbs-v5";
 const THUMB_QUALITY: f32 = 78.0;
 pub const THUMB_VERSION: &str = "thumb-webp512-v4";
@@ -197,6 +198,16 @@ pub fn update_metadata(
     new_lng: Option<f64>,
     new_description: Option<String>,
 ) -> Result<(), String> {
+    crate::media::guard::file(|| write_metadata(path, new_date, new_lat, new_lng, new_description))?
+}
+
+fn write_metadata(
+    path: &str,
+    new_date: Option<String>,
+    new_lat: Option<f64>,
+    new_lng: Option<f64>,
+    new_description: Option<String>,
+) -> Result<(), String> {
     let p = std::path::Path::new(path);
     let mut bytes = std::fs::read(p).map_err(|e| e.to_string())?;
     let (mut metadata, kind) = crate::edit::writable_metadata(p, &bytes)?;
@@ -264,7 +275,15 @@ fn png_xmp(bytes: &[u8]) -> Option<std::ops::Range<usize>> {
     Some(at..at + 12 + len).filter(|r| r.end <= bytes.len())
 }
 
+/// `None` for anything that is not a readable photo or video, including one that breaks a parser.
 pub fn parse_single_file(
+    path: &std::path::Path,
+    kind: crate::media::decode::Kind,
+) -> Option<(MediaRecord, crate::media::metadata::Metadata)> {
+    crate::media::guard::file(|| read_single_file(path, kind)).ok().flatten()
+}
+
+fn read_single_file(
     path: &std::path::Path,
     kind: crate::media::decode::Kind,
 ) -> Option<(MediaRecord, crate::media::metadata::Metadata)> {
@@ -541,6 +560,19 @@ mod tests {
             assert_eq!((record.width, record.height), (Some(8), Some(8)));
         }
         assert!((record.lat.unwrap() - 15.49).abs() < 0.001 && (record.lng.unwrap() - 73.82).abs() < 0.001);
+    }
+
+    #[test]
+    fn editing_a_damaged_jpeg_fails_and_leaves_it_as_it_was() {
+        let path = std::env::temp_dir().join(format!("still-damaged-{}.jpg", std::process::id()));
+        // An APP0 segment that says it is 0 bytes long, which panics inside little_exif.
+        let bytes = b"\xff\xd8\xff\xe0\0\0JFIF\0\xff\xd9";
+        std::fs::write(&path, bytes).unwrap();
+        let result = update_metadata(path.to_str().unwrap(), None, None, None, Some("x".into()));
+        let after = std::fs::read(&path).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        assert!(result.is_err());
+        assert_eq!(after, bytes);
     }
 
     #[test]
