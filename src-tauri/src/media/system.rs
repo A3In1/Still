@@ -48,7 +48,7 @@ fn decode_full(_path: &Path, _kind: Kind, _edge: Option<u32>) -> Result<DynamicI
 fn exif_orientation(path: &Path) -> Option<image::metadata::Orientation> {
     use exif::{In, Tag};
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let exif = exif::Reader::new().read_from_container(&mut file).ok()?;
+    let exif = super::metadata::read_exif(&mut file)?;
     let value = exif.get_field(Tag::Orientation, In::PRIMARY)?.value.get_uint(0)?;
     image::metadata::Orientation::from_exif(u8::try_from(value).ok()?)
 }

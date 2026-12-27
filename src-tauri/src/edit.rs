@@ -130,7 +130,7 @@ fn file_type(bytes: &[u8]) -> Option<FileExtension> {
 }
 
 fn exif_of(bytes: &[u8]) -> Option<exif::Exif> {
-    exif::Reader::new().read_from_container(&mut Cursor::new(bytes)).ok()
+    crate::media::metadata::read_exif(&mut Cursor::new(bytes))
 }
 
 /// The file's EXIF, to rewrite and write back. Refuses formats little_exif 0.6.23 damages: it cuts
