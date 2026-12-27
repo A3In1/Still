@@ -1,0 +1,37 @@
+name: CI retry
+
+# GitHub sometimes has no free macOS runner: the job is cancelled after about 15 minutes before
+# any step runs, and CI turns red although nothing is broken. After a failed CI run, this
+# re-runs the failed jobs, but only when every job that did not pass never started, and at
+# most twice. Real test failures are never re-run. The logic is in scripts/ci-retry.mjs and is
+# tested by tests/ci-retry.test.mjs.
+#
+# workflow_run always runs the copy of this file and the script on the default branch, never
+# code from a pull request, so the token's write access to Actions stays safe.
+on:
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+
+permissions:
+  actions: write
+  contents: read
+
+jobs:
+  retry:
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 3
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+
+      - name: Re-run jobs that never got a runner
+        run: node scripts/ci-retry.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+          ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
