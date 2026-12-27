@@ -253,6 +253,8 @@ pub(crate) fn replace_atomically(target: &Path, bytes: &[u8], mtime_from: Option
     if std::fs::metadata(target).is_ok_and(|m| m.permissions().readonly()) {
         return Err("File is read-only".into());
     }
+    // Left by a crash, or a link planted in a shared folder that the copy would write through.
+    let _ = std::fs::remove_file(&temp);
     let result = (|| -> Result<()> {
         // Start from a copy (APFS clone or fcopyfile) so the original's permissions and extended
         // attributes (Finder tags, comments, com.apple.*) survive; truncating keeps both.
@@ -389,7 +391,7 @@ pub async fn export_photos(ids: Vec<i64>, destination: String, options: ExportOp
                 break;
             }
             let _ = app.emit("export_progress", serde_json::json!({"done":done,"total":list.len()}));
-            match export_one(item, &dest, &options) {
+            match crate::media::guard::file(|| export_one(item, &dest, &options)).and_then(|r| r) {
                 Ok(names) => report.paths.extend(names.iter().map(|n| dest.join(n).to_string_lossy().into_owned())),
                 Err(e) => report.errors.push(format!("{}: {e}", item.path.display())),
             }
@@ -470,7 +472,7 @@ pub async fn edit_photos(ids: Vec<i64>, edit: Edit, copy: bool, app: AppHandle) 
         for item in &list {
             // Held per photo so the scanner never reads a file mid-replace.
             let gate = state.indexer.gate.lock().unwrap();
-            let result = edit_one(item, &edit, copy);
+            let result = crate::media::guard::file(|| edit_one(item, &edit, copy)).and_then(|r| r);
             drop(gate);
             match result {
                 Ok((path, is_copy)) => {
@@ -493,6 +495,21 @@ pub async fn edit_photos(ids: Vec<i64>, edit: Edit, copy: bool, app: AppHandle) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_planted_at_the_temporary_name_is_not_written_through() {
+        let dir = std::env::temp_dir().join(format!("still-planted-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a.jpg"), b"old").unwrap();
+        std::fs::write(dir.join("victim"), b"keep").unwrap();
+        std::os::unix::fs::symlink(dir.join("victim"), dir.join(".a.jpg.still-part")).unwrap();
+        replace_atomically(&dir.join("a.jpg"), b"new", None).unwrap();
+        assert_eq!(std::fs::read(dir.join("a.jpg")).unwrap(), b"new");
+        assert_eq!(std::fs::read(dir.join("victim")).unwrap(), b"keep");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn orientation_math() {

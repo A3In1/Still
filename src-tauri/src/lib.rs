@@ -17,7 +17,10 @@ pub mod places;
 pub mod quality;
 pub mod scanner;
 pub mod updates;
+pub mod window;
 
+// Commands that read the catalog are `#[tauri::command(async)]`: a plain one runs on the main thread,
+// where waiting for the catalog while a scan writes to it freezes the window.
 pub struct AppState {
     pub db_conn: Mutex<Option<Connection>>,
     pub indexer: indexing::Indexer,
@@ -82,12 +85,12 @@ use std::sync::{
     Arc,
 };
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_indexed_folders(state: State<'_, AppState>) -> Result<Vec<String>, String> {
     state.indexer.roots()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photo_count(state: State<'_, AppState>) -> Result<i64, String> {
     let guard = state.db_conn.lock().unwrap();
     guard
@@ -251,9 +254,11 @@ fn haversine(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
     r * c
 }
 
+/// The `+` keeps SQLite off the photos_timeline index in the two stack lookups. With it, every photo
+/// shown read the whole library, so one page of a large library took seconds.
 const PHOTO_COLUMNS: &str = "id, path, COALESCE(taken_at, mtime), city, country, lat, lng, width, height, size+COALESCE((SELECT partner.size FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),0), COALESCE(media_type,'photo'), duration, COALESCE(fs_mtime_ns,'')||COALESCE((SELECT ':'||partner.fs_mtime_ns FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),''),media_subtype,pair_role,paired_id,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,thumbhash,projection,favorite,archived,trashed_at,stack_id,stack_role,
-    CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND s.available=1 AND s.excluded=0) END,
-    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND s.available=1 AND s.excluded=0)";
+    CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND +s.available=1 AND +s.excluded=0) END,
+    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND +s.available=1 AND +s.excluded=0)";
 /// Everything in the library (People, search); the Timeline additionally hides archived items.
 /// Trashed items have excluded=2, so both exclude them.
 /// Hidden stack members (burst frames, RAW halves) are reached through their cover.
@@ -314,6 +319,22 @@ fn photos_where(
         .map_err(|e| e.to_string())
 }
 
+#[cfg(test)]
+mod page_tests {
+    #[test]
+    fn a_page_of_photos_does_not_read_the_whole_library_for_each() {
+        let path = std::env::temp_dir().join(format!("still-plan-{}.db", std::process::id()));
+        let conn = super::db::init_db(path.to_str().unwrap()).unwrap();
+        let sql = format!("EXPLAIN QUERY PLAN SELECT {} FROM photos WHERE {} {}", super::PHOTO_COLUMNS, super::VISIBLE, super::TIMELINE);
+        let plan: Vec<String> = conn.prepare(&sql).unwrap().query_map([], |r| r.get(3)).unwrap().map(Result::unwrap).collect();
+        drop(conn);
+        let _ = std::fs::remove_file(&path);
+        let stacks: Vec<_> = plan.iter().filter(|step| step.contains(" s ")).collect();
+        assert_eq!(stacks.len(), 2, "{plan:#?}");
+        assert!(stacks.iter().all(|step| step.contains("photos_stack")), "{plan:#?}");
+    }
+}
+
 /// Lowercased word tokens, split like FTS5's unicode61 tokenizer.
 fn search_tokens(query: &str) -> Vec<String> {
     query
@@ -336,7 +357,7 @@ fn fts_match(tokens: &[String], column: Option<&str>) -> String {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photos(
     offset: usize,
     limit: usize,
@@ -437,7 +458,7 @@ pub struct TimelineCursor {
 }
 
 /// Keyset page in timeline order; `cursor` is the last photo of the previous page.
-#[tauri::command]
+#[tauri::command(async)]
 fn get_photos_after(
     cursor: Option<TimelineCursor>,
     limit: usize,
@@ -471,7 +492,7 @@ pub struct TimelineDay {
     pub first_ts: i64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn get_timeline_summary(state: State<'_, AppState>) -> Result<Vec<TimelineDay>, String> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;
@@ -650,7 +671,7 @@ pub struct SearchSuggestions {
     pub folders: Vec<FolderSuggestion>,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn search_suggest(query: String, state: State<'_, AppState>) -> Result<SearchSuggestions, String> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;
@@ -754,7 +775,7 @@ fn search_suggest(query: String, state: State<'_, AppState>) -> Result<SearchSug
 
 /// Cache hits bypass both the catalog and the expensive image-generation queue.
 #[tauri::command]
-async fn get_thumbnail(path: String, state: State<'_, AppState>) -> Result<String, String> {
+async fn get_thumbnail(path: String, handle: tauri::AppHandle, state: State<'_, AppState>) -> Result<String, String> {
     let gate = state.thumbnail_gate.clone();
     let cache_dir = state.indexer.cache_dir.join(scanner::THUMB_DIR);
     let source_path = path.clone();
@@ -772,6 +793,7 @@ async fn get_thumbnail(path: String, state: State<'_, AppState>) -> Result<Strin
                 None,
             ));
         }
+        media::commands::library_photo(&handle.state::<AppState>(), source)?;
         let _permit = gate.acquire();
         let before = indexing::stat(source)?;
         let thumbnail = scanner::thumbnail(source, &cache_dir)
@@ -808,6 +830,7 @@ async fn get_face_thumbnail(
     let cache = state.indexer.cache_dir.join("face-crops");
     let gate = state.thumbnail_gate.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        media::commands::library_photo(&app.state::<AppState>(), std::path::Path::new(&path))?;
         std::fs::create_dir_all(&cache).map_err(|e| e.to_string())?;
         let path = if let Some(ms) = frame_ms {
             media::video::source_frame(
@@ -981,11 +1004,11 @@ async fn rename_image(
         }
         let local = indexing::open_folder(dir)?;
         let partner: Option<String> = local.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id WHERE p.path=?1", [p.file_name().unwrap().to_string_lossy()], |r|r.get(0)).unwrap_or(None);
-        let partner_move = partner.map(|old| {
-            let old=dir.join(old);
+        let partner_move = partner.map(|old| -> Result<_, String> {
+            let old=paths::inside(dir, &old)?;
             let new=dir.join(format!("{}.{}", new_path.file_stem().unwrap().to_string_lossy(),old.extension().unwrap_or_default().to_string_lossy()));
-            (old,new)
-        });
+            Ok((old,new))
+        }).transpose()?;
         if partner_move.as_ref().map(|(_,new)|new.exists() || new==&new_path).unwrap_or(false) {return Err("The paired video destination already exists".into());}
         let tx=local.unchecked_transaction().map_err(|e|e.to_string())?;
         std::fs::rename(p, &new_path).map_err(|e| e.to_string())?;
@@ -1017,12 +1040,15 @@ async fn rename_image(
 /// Removes a photo and its paired partner from the folder index (and disk); the caller wraps it in a transaction.
 /// `name` is relative to `dir`.
 pub(crate) fn remove_photo(local: &Connection, dir: &std::path::Path, name: &str, delete_from_disk: bool) -> Result<(), String> {
-    let partner:Option<String>=local.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id WHERE p.path=?1",[name],|r|r.get(0)).unwrap_or(None);
+    // Only a partner in the same state goes along: deleting from the Trash never reaches a file outside it.
+    let partner:Option<String>=local.query_row("SELECT q.path FROM photos p LEFT JOIN photos q ON q.id=p.paired_id AND q.excluded=p.excluded WHERE p.path=?1",[name],|r|r.get(0)).unwrap_or(None);
     let mut files=vec![name.to_string()];if let Some(partner)=partner{files.push(partner);}
     if delete_from_disk {
         // Stage both files first so a permission error on the second leaves the pair intact.
         let mut staged=Vec::new();
-        for file in files.iter().map(|f|dir.join(f)).filter(|f|f.exists()) {
+        // Checked before anything moves: the names come from the folder's index, which may not be the user's own.
+        let on_disk=files.iter().map(|f|paths::inside(dir,f)).collect::<Result<Vec<_>,_>>()?;
+        for file in on_disk.into_iter().filter(|f|f.exists()) {
             let temp=media::cache::temporary(&file);
             if let Err(e)=std::fs::rename(&file,&temp) {
                 for (original,temp) in staged.iter().rev(){std::fs::rename(temp,original).map_err(|r|format!("Delete failed: {e}; rollback failed: {r}"))?;}
@@ -1036,8 +1062,19 @@ pub(crate) fn remove_photo(local: &Connection, dir: &std::path::Path, name: &str
     Ok(())
 }
 
+/// Whether `url` is one of Still's own pages: `tauri://localhost`, `http://tauri.localhost` on
+/// Windows, or the dev server in development builds.
+fn own_page(url: &tauri::Url) -> bool {
+    match (url.scheme(), url.host_str()) {
+        ("tauri", Some("localhost")) | ("http" | "https", Some("tauri.localhost")) => true,
+        ("http", Some("localhost")) => cfg!(debug_assertions) && url.port() == Some(1420),
+        _ => url.as_str() == "about:blank",
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    media::guard::install();
     tauri::Builder::default()
         .register_asynchronous_uri_scheme_protocol("gmedia", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
@@ -1046,6 +1083,13 @@ pub fn run() {
             });
         })
         .plugin(tauri_plugin_opener::init())
+        .plugin(
+            // The window only ever shows Still itself. A link to a website (or a file dropped on the
+            // window) must not replace it with a page that could then talk to the app.
+            tauri::plugin::Builder::<_, ()>::new("stay-in-app")
+                .on_navigation(|_, url| own_page(url))
+                .build(),
+        )
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
         .menu(updates::menu)
@@ -1056,6 +1100,9 @@ pub fn run() {
         })
         .setup(|app| {
             media::perf::initialize(app.path().app_log_dir()?);
+            if let Some(window) = app.get_webview_window("main") {
+                window::remember_size(&window);
+            }
             let data_dir = app.path().app_data_dir()?;
             let cache_dir = app.path().app_cache_dir()?;
             let indexer = indexing::Indexer::new(data_dir, cache_dir.clone())
@@ -1162,4 +1209,29 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn the_window_stays_on_stills_own_pages() {
+        let own = |url: &str| super::own_page(&url.parse().unwrap());
+        for url in ["tauri://localhost/", "http://tauri.localhost/index.html", "about:blank"] {
+            assert!(own(url), "{url}");
+        }
+        for url in ["https://leafletjs.com/", "https://www.openstreetmap.org/", "file:///home/me/a.html", "http://localhost/", "http://asset.localhost/a.html", "data:text/html,x"] {
+            assert!(!own(url), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_asset_scope_covers_the_preview_folders_only() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json")).unwrap();
+        let scope = conf["app"]["security"]["assetProtocol"]["scope"].as_array().unwrap();
+        for dir in [crate::scanner::THUMB_DIR, "display", "motion", "anim", "face-crops"] {
+            assert!(scope.contains(&format!("$APPCACHE/{dir}/**").into()), "{dir}");
+        }
+        // catalog.db sits next to them.
+        assert_eq!(scope.len(), 5);
+    }
 }
