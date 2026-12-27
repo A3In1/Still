@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod commands;
 pub mod decode;
+pub mod guard;
 pub mod metadata;
 pub mod perf;
 pub mod protocol;

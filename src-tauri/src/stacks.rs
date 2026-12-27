@@ -216,7 +216,7 @@ pub fn with_members(conn: &Connection, names: &[String]) -> Result<Vec<String>> 
 }
 
 /// Every member of the stack `id` belongs to, oldest first, for the viewer's stack strip.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_stack(id: i64, state: State<'_, AppState>) -> Result<Vec<PhotoRecord>> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;

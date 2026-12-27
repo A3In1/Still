@@ -48,7 +48,7 @@ fn decode_full(_path: &Path, _kind: Kind, _edge: Option<u32>) -> Result<DynamicI
 fn exif_orientation(path: &Path) -> Option<image::metadata::Orientation> {
     use exif::{In, Tag};
     let mut file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
-    let exif = exif::Reader::new().read_from_container(&mut file).ok()?;
+    let exif = super::metadata::read_exif(&mut file)?;
     let value = exif.get_field(Tag::Orientation, In::PRIMARY)?.value.get_uint(0)?;
     image::metadata::Orientation::from_exif(u8::try_from(value).ok()?)
 }
@@ -141,8 +141,12 @@ mod wic {
                     WICBitmapPaletteTypeCustom,
                 )
                 .map_err(fail)?;
+            let size = u64::from(width) * 3 * u64::from(height);
+            if size > crate::media::decode::MAX_DECODED_BYTES {
+                return Err("This photo is too large to open".into());
+            }
             let stride = width * 3;
-            let mut pixels = vec![0u8; stride as usize * height as usize];
+            let mut pixels = vec![0u8; size as usize];
             converter
                 .CopyPixels(std::ptr::null(), stride, &mut pixels)
                 .map_err(fail)?;
@@ -283,10 +287,13 @@ mod heif {
             let height = (api.height)(image.0, CHANNEL_INTERLEAVED);
             let mut stride: c_int = 0;
             let data = (api.plane)(image.0, CHANNEL_INTERLEAVED, &mut stride);
-            if data.is_null() || width <= 0 || height <= 0 || stride < width * 3 {
+            if data.is_null() || width <= 0 || height <= 0 || i64::from(stride) < i64::from(width) * 3 {
                 return Err("libheif returned no pixels".into());
             }
             let (width, height, stride) = (width as usize, height as usize, stride as usize);
+            if width as u64 * 3 * height as u64 > crate::media::decode::MAX_DECODED_BYTES {
+                return Err("This photo is too large to open".into());
+            }
             let mut pixels = Vec::with_capacity(width * height * 3);
             for row in 0..height {
                 let line = std::slice::from_raw_parts(data.add(row * stride), width * 3);
