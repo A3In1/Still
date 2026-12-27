@@ -12,10 +12,13 @@ use std::{
 // 5: EXIF dates are read at all (the kamadak display format was never parsed) and as local time, not UTC.
 // 6: OffsetTimeOriginal is applied to EXIF dates.
 // 7: HEIF brands past byte 64 or outside the old list (`heif`, `hevm`, …) are photos, not videos.
-pub const PARSER_VERSION: i64 = 7;
+// 8: EXIF that breaks a rule somewhere still gives its date and place.
+// 9: re-parse once more for 7, because builds with 8 still had the old HEIF sniff.
+pub const PARSER_VERSION: i64 = 9;
 /// Bump when project() copies new columns; every folder is then projected in full once.
 // 5: stack_id/stack_role (stacks.rs).
-const PROJECTION: i64 = 5;
+// 6: rows naming files outside their folder are left out.
+const PROJECTION: i64 = 6;
 
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -432,6 +435,7 @@ impl Indexer {
                     UNION SELECT x.id FROM folder.faces x JOIN folder.people y ON y.id=x.person_id WHERE y.changed_rev>{n})"),
                 None => "true".into(),
             };
+            let named_inside = crate::paths::inside_sql("lp.path");
             let tx = catalog.transaction().map_err(err)?;
             for old in old_locations {
                 if matches!(Path::new(&old).try_exists(), Ok(false)) {
@@ -449,7 +453,7 @@ impl Indexer {
             )
             .map_err(err)?;
             tx.execute(&format!("INSERT INTO photos(path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,folder_path,available,excluded,fs_mtime_ns)
-                SELECT rtrim(?1,'/')||'/'||path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,?1,available,excluded,fs_mtime_ns FROM folder.photos lp WHERE {}
+                SELECT rtrim(?1,'/')||'/'||path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,?1,available,excluded,fs_mtime_ns FROM folder.photos lp WHERE {} AND {named_inside}
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,taken_at=excluded.taken_at,
                 city=excluded.city,country=excluded.country,lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,
                 media_type=excluded.media_type,duration=excluded.duration,portable_id=excluded.portable_id,
@@ -480,7 +484,7 @@ impl Indexer {
             };
             tx.execute(
                 &format!("UPDATE photos SET available=0 WHERE folder_path=?1 AND available=1 {renamed} AND NOT EXISTS
-                (SELECT 1 FROM folder.photos q WHERE q.path=substr(photos.path,length(rtrim(?1,'/'))+2))"),
+                (SELECT 1 FROM folder.photos lp WHERE lp.path=substr(photos.path,length(rtrim(?1,'/'))+2) AND {named_inside})"),
                 [folder],
             )
             .map_err(err)?;
@@ -775,7 +779,7 @@ impl Indexer {
                 c.execute("INSERT INTO photos(path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,available,fs_mtime_ns)
                 VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,lower(hex(randomblob(16))),1,?13)
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,taken_at=excluded.taken_at,city=excluded.city,country=excluded.country,
-                lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,media_type=excluded.media_type,duration=excluded.duration,available=1,fs_mtime_ns=excluded.fs_mtime_ns",
+                lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,media_type=excluded.media_type,duration=excluded.duration,available=1,fs_mtime_ns=excluded.fs_mtime_ns,camera=NULL",
                 params![record.path,record.size,record.mtime,record.taken_at,record.city,record.country,record.lat,record.lng,record.width,record.height,record.media_type,record.duration,before.0]).map_err(err)?;
                 c.execute("UPDATE photos SET media_subtype=CASE WHEN pair_role='still' THEN 'live' ELSE ?2 END,content_id=?3,frame_count=?4,anim_duration_ms=?5,motion_offset=?6,motion_length=?7,still_time_ms=?8,color_profile=?9 WHERE path=?1",
                 params![name,rich.media_subtype,rich.content_id,rich.frame_count,rich.anim_duration_ms,rich.motion_offset,rich.motion_length,rich.still_time_ms,rich.color_profile]).map_err(err)?;
@@ -996,6 +1000,40 @@ mod tests {
         indexer.scan(&root, &catalog, |_| {});
         assert_eq!(portable_id("A.JPG"), before);
         assert_eq!(available(catalog.lock().unwrap().as_ref().unwrap()), 1);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A folder index from somewhere else cannot put files outside its folder in the library.
+    #[test]
+    fn rows_outside_the_folder_never_reach_the_catalog() {
+        let base = std::env::temp_dir().join(format!("still-foreign-index-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("photos");
+        std::fs::create_dir_all(&root).unwrap();
+        image::RgbImage::from_pixel(8, 8, image::Rgb([200, 100, 50])).save(root.join("a.jpg")).unwrap();
+        std::fs::write(base.join("secret.jpg"), "keep me").unwrap();
+        let root = crate::paths::canonicalize(&root).unwrap();
+        let secret = crate::paths::text(&crate::paths::canonicalize(base.join("secret.jpg")).unwrap()).unwrap();
+        let local = open_folder(&root).unwrap();
+        for (i, path) in ["../secret.jpg", secret.as_str(), ".data/trash/../../../secret.jpg"].iter().enumerate() {
+            local
+                .execute("INSERT INTO photos(path,portable_id,excluded,trashed_at) VALUES(?1,?2,2,1)", params![path, format!("p{i}")])
+                .unwrap();
+        }
+        drop(local);
+        let indexer = Indexer::new(base.join("data"), base.join("cache")).unwrap();
+        let conn = db::init_db(base.join("cache/catalog.db").to_str().unwrap()).unwrap();
+        prepare_search(&conn).unwrap();
+        let catalog = Mutex::new(Some(conn));
+        let report = indexer.scan(&root, &catalog, |_| {});
+        assert!(report.errors.is_empty(), "{:?}", report.errors);
+        let guard = catalog.lock().unwrap();
+        let paths: Vec<String> = guard.as_ref().unwrap()
+            .prepare("SELECT path FROM photos").unwrap()
+            .query_map([], |r| r.get(0)).unwrap()
+            .collect::<rusqlite::Result<_>>().unwrap();
+        assert_eq!(paths, vec![crate::paths::text(&root.join("a.jpg")).unwrap()]);
+        drop(guard);
         let _ = std::fs::remove_dir_all(&base);
     }
 

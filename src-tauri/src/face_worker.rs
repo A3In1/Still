@@ -323,6 +323,10 @@ fn run(app: &tauri::AppHandle) -> Result<()> {
                 break;
             };
             after = (ts, job.id);
+            // The row comes from the folder's own index, which may not be the user's.
+            if !crate::paths::in_folder(Path::new(&dir), &job.path) {
+                continue;
+            }
             let before = match indexing::stat(&job.path) {
                 Ok(v) => v,
                 Err(_) => continue,

@@ -3,12 +3,15 @@
 //! A trashed file moves to `<folder>/.data/trash/`; its row keeps living with `excluded=2`, `path`
 //! pointing at the trash copy and `original_path` at where it came from. The scanner never enters
 //! `.data` and only marks `excluded=0` rows missing, so trashed rows are left alone.
-use crate::{indexing, AppState, PhotoRecord};
+use crate::{
+    indexing,
+    paths::{inside, TRASH_DIR},
+    AppState, PhotoRecord,
+};
 use rusqlite::{params, Connection, OptionalExtension};
 use std::{collections::BTreeMap, path::Path};
 use tauri::{AppHandle, Emitter, Manager};
 
-const TRASH_DIR: &str = ".data/trash";
 const TRASH_DAYS: i64 = 30;
 
 type Result<T> = std::result::Result<T, String>;
@@ -39,7 +42,7 @@ pub struct FolderCard {
 
 /// The folders directly inside `parent` (or the library folders themselves when `parent` is None),
 /// newest first, each counting everything below it.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_folders(parent: Option<String>, state: tauri::State<'_, AppState>) -> Result<Vec<FolderCard>> {
     let roots = state.indexer.roots()?;
     let guard = state.db_conn.lock().unwrap();
@@ -95,7 +98,7 @@ pub fn get_folders(parent: Option<String>, state: tauri::State<'_, AppState>) ->
     Ok(out)
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_collection(
     view: String,
     offset: usize,
@@ -172,14 +175,15 @@ fn each_folder(
         let result = (|| -> Result<()> {
             let local = indexing::open_folder(dir)?;
             let names = crate::stacks::with_members(&local, &names)?;
-            let touched = op(&local, dir, &names)?;
+            // Projected below even after an error, as `delete` keeps what it finished.
+            let touched = op(&local, dir, &names);
             // Trash/restore change which rows may stack; user stack choices take effect here too.
             crate::stacks::regroup(&local, dir)?;
             drop(local);
             let mut guard = state.db_conn.lock().unwrap();
             let c = guard.as_mut().ok_or("Database not initialized")?;
             state.indexer.project(c, dir)?;
-            for name in touched {
+            for name in touched? {
                 let id: Option<i64> = c
                     .query_row(
                         "SELECT id FROM photos WHERE path=rtrim(?1,'/')||'/'||?2 AND available=1",
@@ -301,10 +305,20 @@ fn with_rollback(
     result
 }
 
+/// A file someone deleted outside Still is skipped, so it never holds up the rest of the selection.
+/// The next scan drops its row. An error only if that was all there was to move.
+fn moved_or_gone(out: Vec<String>, gone: Option<String>) -> Result<Vec<String>> {
+    match gone {
+        Some(file) if out.is_empty() => Err(format!("{file} is no longer there")),
+        _ => Ok(out),
+    }
+}
+
 fn trash(local: &Connection, dir: &Path, names: &[String], at: i64) -> Result<Vec<String>> {
     std::fs::create_dir_all(dir.join(TRASH_DIR)).map_err(err)?;
     with_rollback(local, |tx, moved| {
         let mut out = Vec::new();
+        let mut gone = None;
         for name in names {
             let Some((id, partner)) = tx
                 .query_row(
@@ -320,7 +334,11 @@ fn trash(local: &Connection, dir: &Path, names: &[String], at: i64) -> Result<Ve
             // Row ids are never reused, so "<id>-<name>" cannot clash; both halves share the prefix.
             for file in std::iter::once(name.clone()).chain(partner) {
                 let dest = format!("{TRASH_DIR}/{id}-{file}");
-                let (from, to) = (dir.join(&file), dir.join(&dest));
+                let (from, to) = (inside(dir, &file)?, inside(dir, &dest)?);
+                if !from.exists() {
+                    gone.get_or_insert(file);
+                    continue;
+                }
                 if to.exists() {
                     return Err(format!("{} is already in the Trash", to.display()));
                 }
@@ -336,7 +354,7 @@ fn trash(local: &Connection, dir: &Path, names: &[String], at: i64) -> Result<Ve
                 }
             }
         }
-        Ok(out)
+        moved_or_gone(out, gone)
     })
 }
 
@@ -356,6 +374,7 @@ pub(crate) fn numbered_name(name: &str, n: usize) -> String {
 fn restore(local: &Connection, dir: &Path, names: &[String]) -> Result<Vec<String>> {
     with_rollback(local, |tx, moved| {
         let mut out = Vec::new();
+        let mut gone = None;
         for name in names {
             let Some((original, partner, partner_original)) = tx
                 .query_row(
@@ -385,7 +404,11 @@ fn restore(local: &Connection, dir: &Path, names: &[String]) -> Result<Vec<Strin
                 .ok_or("No free name to restore to")?;
             for (i, (current, original)) in files.iter().enumerate() {
                 let target = numbered_name(original, n);
-                let (from, to) = (dir.join(current), dir.join(&target));
+                let (from, to) = (inside(dir, current)?, inside(dir, &target)?);
+                if !from.exists() {
+                    gone.get_or_insert(original.clone());
+                    continue;
+                }
                 std::fs::rename(&from, &to).map_err(|e| format!("{}: {e}", from.display()))?;
                 moved.push((from, to));
                 tx.execute(
@@ -398,22 +421,29 @@ fn restore(local: &Connection, dir: &Path, names: &[String]) -> Result<Vec<Strin
                 }
             }
         }
-        Ok(out)
+        moved_or_gone(out, gone)
     })
 }
 
 fn delete(local: &Connection, dir: &Path, names: &[String]) -> Result<Vec<String>> {
-    let tx = local.unchecked_transaction().map_err(err)?;
+    let mut first_error = None;
     for name in names {
-        let trashed: bool = tx
-            .query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE path=?1 AND excluded=2)", [name], |r| r.get(0))
-            .map_err(err)?;
-        if trashed {
-            crate::remove_photo(&tx, dir, name, true)?;
+        // One transaction each: a file can't come back, so its row must go with it whatever happens next.
+        let result = (|| -> Result<()> {
+            let tx = local.unchecked_transaction().map_err(err)?;
+            let trashed: bool = tx
+                .query_row("SELECT EXISTS(SELECT 1 FROM photos WHERE path=?1 AND excluded=2)", [name], |r| r.get(0))
+                .map_err(err)?;
+            if trashed {
+                crate::remove_photo(&tx, dir, name, true)?;
+            }
+            tx.commit().map_err(err)
+        })();
+        if let Err(e) = result {
+            first_error.get_or_insert(e);
         }
     }
-    tx.commit().map_err(err)?;
-    Ok(Vec::new())
+    first_error.map_or(Ok(Vec::new()), Err)
 }
 
 #[cfg(test)]
@@ -458,5 +488,77 @@ mod tests {
         assert!(dir.join("IMG (1).HEIC").exists() && dir.join("IMG (1).MOV").exists());
         assert_eq!(std::fs::read_to_string(dir.join("IMG.HEIC")).unwrap(), "new");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A photo deleted outside Still must not keep the rest of the selection from moving.
+    #[test]
+    fn a_missing_file_does_not_hold_up_the_others() {
+        let dir = std::env::temp_dir().join(format!("still-missing-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let local = indexing::open_folder(&dir).unwrap();
+        for f in ["gone.jpg", "a.jpg", "b.jpg"] {
+            std::fs::write(dir.join(f), f).unwrap();
+            local
+                .execute("INSERT INTO photos(path,portable_id) VALUES(?1,lower(hex(randomblob(16))))", [f])
+                .unwrap();
+        }
+        std::fs::remove_file(dir.join("gone.jpg")).unwrap();
+        let names = ["gone.jpg".to_string(), "a.jpg".into(), "b.jpg".into()];
+        let moved = trash(&local, &dir, &names, 1).unwrap();
+        assert_eq!(moved.len(), 2);
+        assert!(!dir.join("a.jpg").exists() && !dir.join("b.jpg").exists());
+        assert!(trash(&local, &dir, &names[..1], 1).unwrap_err().contains("gone.jpg"));
+        std::fs::remove_file(dir.join(&moved[0])).unwrap();
+        assert_eq!(restore(&local, &dir, &moved).unwrap(), ["b.jpg"]);
+        assert!(dir.join("b.jpg").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A folder's `.data/library.db` can come from anyone (a USB stick, a zip, a shared drive). Rows
+    /// in it that point outside the folder must never reach a file operation.
+    #[test]
+    fn index_rows_cannot_reach_files_outside_the_folder() {
+        let base = std::env::temp_dir().join(format!("still-escape-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("photos");
+        std::fs::create_dir_all(&dir).unwrap();
+        let secret = base.join("secret.txt");
+        std::fs::write(&secret, "keep me").unwrap();
+        let absolute = crate::paths::text(&secret).unwrap();
+        let local = indexing::open_folder(&dir).unwrap();
+        for path in ["../secret.txt", ".data/trash/../../../secret.txt", absolute.as_str()] {
+            local.execute("DELETE FROM photos", []).unwrap();
+            local
+                .execute("INSERT INTO photos(path,portable_id,excluded,trashed_at,original_path) VALUES(?1,'x',2,1,'back.jpg')", [path])
+                .unwrap();
+            assert!(delete(&local, &dir, &[path.into()]).is_err(), "delete {path}");
+            assert!(restore(&local, &dir, &[path.into()]).is_err(), "restore from {path}");
+            local.execute("UPDATE photos SET excluded=0", []).unwrap();
+            assert!(trash(&local, &dir, &[path.into()], 1).is_err(), "trash {path}");
+            assert_eq!(std::fs::read_to_string(&secret).unwrap(), "keep me", "{path}");
+        }
+        // Restoring to a place outside the folder is refused too, and the trashed file stays put.
+        std::fs::create_dir_all(dir.join(TRASH_DIR)).unwrap();
+        std::fs::write(dir.join(TRASH_DIR).join("1-a.jpg"), "photo").unwrap();
+        local.execute("DELETE FROM photos", []).unwrap();
+        local
+            .execute("INSERT INTO photos(path,portable_id,excluded,trashed_at,original_path) VALUES('.data/trash/1-a.jpg','x',2,1,'../planted.jpg')", [])
+            .unwrap();
+        assert!(restore(&local, &dir, &[".data/trash/1-a.jpg".into()]).is_err());
+        assert!(!base.join("planted.jpg").exists() && dir.join(TRASH_DIR).join("1-a.jpg").exists());
+        // A row naming an outside file as its Live Photo partner takes nothing with it.
+        local.execute("DELETE FROM photos", []).unwrap();
+        local
+            .execute_batch("INSERT INTO photos(id,path,portable_id,excluded,trashed_at,paired_id) VALUES(101,'.data/trash/1-a.jpg','x',2,1,102),(102,'../secret.txt','y',2,1,101)")
+            .unwrap();
+        assert!(delete(&local, &dir, &[".data/trash/1-a.jpg".into()]).is_err());
+        assert!(secret.exists());
+        // Nor does deleting a trashed photo take a partner that is still in the library.
+        std::fs::write(dir.join("clip.mov"), "video").unwrap();
+        local.execute("UPDATE photos SET path='clip.mov',excluded=0 WHERE id=102", []).unwrap();
+        delete(&local, &dir, &[".data/trash/1-a.jpg".into()]).unwrap();
+        assert!(!dir.join(TRASH_DIR).join("1-a.jpg").exists() && dir.join("clip.mov").exists());
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

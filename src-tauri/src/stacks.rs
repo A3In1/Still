@@ -162,7 +162,7 @@ pub fn regroup(conn: &Connection, dir: &Path) -> Result<()> {
     let mut cameras = Vec::new();
     for (row, stored) in rows.iter_mut() {
         if row.camera.is_none() && near.contains(&stem(&row.path)) {
-            let details = crate::media::metadata::details(&dir.join(&row.path), false);
+            let details = crate::paths::inside(dir, &row.path).map(|p| crate::media::metadata::details(&p, false)).unwrap_or_default();
             let model = details["model"].as_str().unwrap_or("").trim().to_string();
             cameras.push((stored.0, model.clone()));
             row.camera = Some(model);
@@ -216,7 +216,7 @@ pub fn with_members(conn: &Connection, names: &[String]) -> Result<Vec<String>> 
 }
 
 /// Every member of the stack `id` belongs to, oldest first, for the viewer's stack strip.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_stack(id: i64, state: State<'_, AppState>) -> Result<Vec<PhotoRecord>> {
     let guard = state.db_conn.lock().unwrap();
     let conn = guard.as_ref().ok_or("Database not initialized")?;

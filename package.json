@@ -13,7 +13,7 @@
     "tauri": "tauri",
     "fetch:models": "bash scripts/fetch_models.sh",
     "build:desktop": "npm run fetch:models && tauri build",
-    "test": "vitest run && node --test tests/"
+    "test": "vitest run && node --test \"tests/*.mjs\""
   },
   "dependencies": {
     "@fontsource-variable/inter": "^5.3.2",

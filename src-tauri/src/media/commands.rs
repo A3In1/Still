@@ -130,6 +130,7 @@ pub async fn get_media_details(path: String, app: tauri::AppHandle) -> Result<se
             c.query_row("SELECT q.path,COALESCE(p.media_type,'photo') FROM photos p JOIN photos q ON q.id=p.paired_id WHERE p.path=?1", [&path], |r| Ok((r.get(0)?, r.get(1)?))).ok()
         });
         let source = Path::new(&path);
+        library_photo(&state, source)?;
         let video = decode::sniff(source) == decode::Kind::Video;
         let mut details = super::metadata::details(source, video);
         if let (Some((partner, _)), Some(map)) = (partner, details.as_object_mut()) {
