@@ -32,7 +32,8 @@ fn decode_full(path: &Path, _kind: Kind, edge: Option<u32>) -> Result<DynamicIma
 #[cfg(target_os = "linux")]
 fn decode_full(path: &Path, kind: Kind, edge: Option<u32>) -> Result<DynamicImage> {
     match kind {
-        Kind::Heif | Kind::Avif => heif::decode(path),
+        Kind::Heif => heif::decode(path, true),
+        Kind::Avif => heif::decode(path, false),
         Kind::Raw => raw::decode(path, edge),
         _ => Err("No system codec for this format".into()),
     }
@@ -194,6 +195,7 @@ mod heif {
     const COLORSPACE_RGB: c_int = 1;
     const CHROMA_INTERLEAVED_RGB: c_int = 10;
     const CHANNEL_INTERLEAVED: c_int = 10;
+    const COMPRESSION_HEVC: c_int = 1;
 
     struct Api {
         context_alloc: unsafe extern "C" fn() -> *mut c_void,
@@ -207,6 +209,8 @@ mod heif {
         plane: unsafe extern "C" fn(*const c_void, c_int, *mut c_int) -> *const u8,
         width: unsafe extern "C" fn(*const c_void, c_int) -> c_int,
         height: unsafe extern "C" fn(*const c_void, c_int) -> c_int,
+        /// `heif_have_decoder_for_format`, when this libheif has it.
+        have_decoder: Option<unsafe extern "C" fn(c_int) -> c_int>,
     }
 
     fn api() -> Option<&'static Api> {
@@ -240,12 +244,22 @@ mod heif {
                 plane: sym!("heif_image_get_plane_readonly"),
                 width: sym!("heif_image_get_width"),
                 height: sym!("heif_image_get_height"),
+                have_decoder: lib
+                    .get::<unsafe extern "C" fn(c_int) -> c_int>(b"heif_have_decoder_for_format\0")
+                    .ok()
+                    .map(|f| *f),
             })
         })
         .as_ref()
     }
 
     fn check(error: Error) -> Result<()> {
+        check_decode(error, false)
+    }
+
+    /// Like `check`, for errors from decoding pixels. `no_hevc_decoder` names the plugin package
+    /// even when libheif hides the missing decoder behind a vague error.
+    fn check_decode(error: Error, no_hevc_decoder: bool) -> Result<()> {
         if error.code == 0 {
             return Ok(());
         }
@@ -254,18 +268,21 @@ mod heif {
         } else {
             unsafe { std::ffi::CStr::from_ptr(error.message) }.to_string_lossy().into_owned()
         };
-        Err(describe(error.code, error.subcode, &message, false))
+        Err(describe(error.code, error.subcode, &message, no_hevc_decoder))
     }
 
     /// The message shown for a libheif error with this code, subcode and libheif message.
     /// `no_hevc_decoder` is true when libheif says it has no HEVC decoder for a HEIC file.
     fn describe(code: c_int, subcode: c_int, message: &str, no_hevc_decoder: bool) -> String {
-        let _ = no_hevc_decoder;
-        // heif_error_Unsupported_feature / heif_suberror_Unsupported_codec: no HEVC decoder.
-        if code == 4 && subcode == 3001 {
+        // libheif reports a missing decoder as heif_error_Unsupported_feature /
+        // heif_suberror_Unsupported_codec (4/3000) or, from 1.14 with plugins, as
+        // heif_error_Plugin_loading_error / heif_suberror_No_matching_decoder_installed (11/6003).
+        let missing_decoder = (code == 4 && subcode == 3000) || (code == 11 && subcode == 6003);
+        if missing_decoder || no_hevc_decoder {
             return format!(
                 "libheif has no HEIC decoder; install its libde265 plugin \
-                 (libheif-plugin-libde265 on Debian and Ubuntu) ({message})"
+                 (libheif-plugin-libde265 on Debian and Ubuntu, libheif-freeworld from \
+                 RPM Fusion on Fedora) ({message})"
             );
         }
         format!("libheif could not decode this image ({message})")
@@ -345,7 +362,7 @@ mod heif {
 
     /// libheif applies the file's rotation and mirroring (`irot`/`imir`) itself, so the pixels
     /// come back upright and EXIF orientation must not be applied again.
-    pub fn decode(path: &Path) -> Result<DynamicImage> {
+    pub fn decode(path: &Path, heic: bool) -> Result<DynamicImage> {
         let api = api().ok_or("HEIC photos need libheif, which is not installed")?;
         let name = CString::new(path.as_os_str().as_encoded_bytes()).map_err(|e| e.to_string())?;
         unsafe {
@@ -358,13 +375,17 @@ mod heif {
             check((api.primary_handle)(context.0, &mut handle))?;
             let handle = Owned(handle, api.handle_release);
             let mut image = std::ptr::null_mut();
-            check((api.decode_image)(
+            let decoded = (api.decode_image)(
                 handle.0,
                 &mut image,
                 COLORSPACE_RGB,
                 CHROMA_INTERLEAVED_RGB,
                 std::ptr::null(),
-            ))?;
+            );
+            let no_hevc_decoder = heic
+                && decoded.code != 0
+                && api.have_decoder.is_some_and(|have| have(COMPRESSION_HEVC) == 0);
+            check_decode(decoded, no_hevc_decoder)?;
             let image = Owned(image, api.image_release);
             let width = (api.width)(image.0, CHANNEL_INTERLEAVED);
             let height = (api.height)(image.0, CHANNEL_INTERLEAVED);
