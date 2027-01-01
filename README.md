@@ -50,7 +50,7 @@
 Download the `.AppImage` (updates itself), `.deb` or `.rpm` from [Releases](https://github.com/A3In1/Still/releases/latest). Needs WebKitGTK 4.1 and glibc 2.38 or later (Ubuntu 24.04+, Debian 13+, Fedora 39+). The `.deb` and `.rpm` recommend the rest; with the AppImage, install them yourself:
 
 - **Videos:** `ffmpeg` (thumbnails, lengths, Live Photo pairing) and the GStreamer plugins for playback (`gstreamer1.0-plugins-good`, `-bad`, `-libav` on Ubuntu).
-- **HEIC and AVIF:** `libheif1`, plus `libheif-plugin-libde265` on Ubuntu 24.04 and later.
+- **HEIC and AVIF:** `libheif1`, plus `libheif-plugin-libde265` on Ubuntu 24.04 and later and Debian 13. On Fedora, add `libheif-freeworld` from RPM Fusion: Fedora's own libheif has no HEVC decoder, so it can't open iPhone photos.
 - **Camera RAW:** LibRaw (`libraw23` on Ubuntu 24.04).
 
 Still loads libheif and LibRaw when it starts, so it runs without them and just can't open those formats.
