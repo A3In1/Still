@@ -170,15 +170,15 @@ fn check_no_gps(bytes: &[u8]) -> Result<()> {
 }
 
 /// The original's EXIF for a re-encoded output: upright, no stale thumbnail, new size,
-/// optionally without GPS. Files without readable EXIF still get their timeline date.
-fn carried_metadata(original: &[u8], taken_at: i64, size: (u32, u32), strip_gps: bool) -> Metadata {
+/// optionally without GPS. Files without readable EXIF still get their timeline date, if given.
+fn carried_metadata(original: &[u8], taken_at: Option<i64>, size: (u32, u32), strip_gps: bool) -> Metadata {
     use little_exif::exif_tag::ExifTag;
     let mut m = file_type(original)
         .and_then(|t| Metadata::new_from_vec(&original.to_vec(), t).ok())
         .unwrap_or_else(Metadata::new);
     let has_date = exif_of(original).is_some_and(|e| e.get_field(Tag::DateTimeOriginal, In::PRIMARY).is_some());
     if !has_date {
-        if let Some(date) = chrono::DateTime::from_timestamp(taken_at, 0).map(|d| d.with_timezone(&chrono::Local)) {
+        if let Some(date) = taken_at.and_then(|t| chrono::DateTime::from_timestamp(t, 0)).map(|d| d.with_timezone(&chrono::Local)) {
             m.set_tag(ExifTag::DateTimeOriginal(date.format("%Y:%m:%d %H:%M:%S").to_string()));
             m.set_tag(ExifTag::OffsetTimeOriginal(date.format("%:z").to_string()));
         }
@@ -288,6 +288,8 @@ fn free_names(dir: &Path, names: &[String]) -> Result<Vec<String>> {
 struct Item {
     path: PathBuf,
     taken_at: i64,
+    /// `taken_at` is only the file's own date.
+    undated: bool,
     partner: Option<PathBuf>,
     video: bool,
     /// Live/Motion Photos and animations: edits would split them from their motion.
@@ -299,7 +301,7 @@ fn items(app: &AppHandle, ids: &[i64]) -> Result<Vec<Item>> {
     let guard = state.db_conn.lock().unwrap();
     let c = guard.as_ref().ok_or("Database not initialized")?;
     let mut stmt = c
-        .prepare("SELECT p.path,COALESCE(p.taken_at,p.mtime),q.path,p.media_type='video',COALESCE(p.media_subtype,'') IN ('live','motion_embedded','animated')
+        .prepare("SELECT p.path,COALESCE(p.taken_at,p.mtime),q.path,p.media_type='video',COALESCE(p.media_subtype,'') IN ('live','motion_embedded','animated'),COALESCE(p.date_source='file',0)
             FROM photos p LEFT JOIN photos q ON q.id=p.paired_id AND q.available=1 WHERE p.id=?1 AND p.available=1")
         .map_err(err)?;
     let mut out = Vec::new();
@@ -311,6 +313,7 @@ fn items(app: &AppHandle, ids: &[i64]) -> Result<Vec<Item>> {
                 partner: r.get::<_, Option<String>>(2)?.map(PathBuf::from),
                 video: r.get(3)?,
                 has_motion: r.get(4)?,
+                undated: r.get(5)?,
             })
         }) {
             out.push(item);
@@ -343,7 +346,7 @@ fn export_one(item: &Item, dest: &Path, o: &ExportOptions) -> Result<Vec<String>
     if o.format == "jpeg" && !item.video {
         let bytes = std::fs::read(&item.path).map_err(err)?;
         let img = decode::open_oriented(&item.path, o.edge).map_err(err)?;
-        let meta = carried_metadata(&bytes, item.taken_at, img.dimensions(), o.strip_location);
+        let meta = carried_metadata(&bytes, Some(item.taken_at), img.dimensions(), o.strip_location);
         let out = encode(&img, Encode::Jpeg(90), meta, icc_of(&item.path, o.edge))?;
         if o.strip_location {
             check_no_gps(&out)?;
@@ -440,7 +443,9 @@ fn edit_one(item: &Item, edit: &Edit, copy: bool) -> Result<(PathBuf, bool)> {
         decode::Kind::Png if !copy => Some(Encode::Png),
         _ => None,
     };
-    let meta = carried_metadata(&bytes, item.taken_at, img.dimensions(), false);
+    // A guess written into the file would pass for the real date from then on. Without it, the edit keeps
+    // the original's file date, and so its place.
+    let meta = carried_metadata(&bytes, (!item.undated).then_some(item.taken_at), img.dimensions(), false);
     let out = encode(&img, in_place.unwrap_or(Encode::Jpeg(92)), meta, icc_of(&item.path, None))?;
     let target = if in_place.is_some() {
         item.path.clone()
@@ -572,8 +577,8 @@ mod tests {
         let path = dir.join("a.jpg");
         let img = DynamicImage::new_rgb8(40, 30);
         let icc = b"stand-in ICC profile".to_vec();
-        std::fs::write(&path, encode(&img, Encode::Jpeg(90), carried_metadata(&[], 1_700_000_000, (40, 30), false), icc.clone()).unwrap()).unwrap();
-        let item = Item { path: path.clone(), taken_at: 0, partner: None, video: false, has_motion: false };
+        std::fs::write(&path, encode(&img, Encode::Jpeg(90), carried_metadata(&[], Some(1_700_000_000), (40, 30), false), icc.clone()).unwrap()).unwrap();
+        let item = Item { path: path.clone(), taken_at: 0, undated: false, partner: None, video: false, has_motion: false };
         let rotate = Edit { turns: 1, ..Default::default() };
         assert_eq!(edit_one(&item, &rotate, false).unwrap(), (path.clone(), false));
         let e = exif_of(&std::fs::read(&path).unwrap()).unwrap();
@@ -587,6 +592,15 @@ mod tests {
         assert_eq!(second, dir.join("a-edited (1).jpg"));
         assert_eq!(image::open(&first).unwrap().dimensions(), (40, 30));
         assert_eq!(icc_of(&first, None), icc, "re-encoded copy keeps the colour profile");
+        // An edit gives a photo without a date of its own the one Still knows, but never a guess.
+        let plain = dir.join("plain.jpg");
+        std::fs::write(&plain, encode(&img, Encode::Jpeg(90), carried_metadata(&[], None, (40, 30), false), Vec::new()).unwrap()).unwrap();
+        for undated in [false, true] {
+            let item = Item { path: plain.clone(), taken_at: 1_408_104_000, undated, partner: None, video: false, has_motion: false };
+            let (copy, _) = edit_one(&item, &rotate, true).unwrap();
+            let e = exif_of(&std::fs::read(&copy).unwrap()).unwrap();
+            assert_eq!(e.get_field(Tag::DateTimeOriginal, In::PRIMARY).is_none(), undated);
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

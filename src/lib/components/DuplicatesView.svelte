@@ -10,7 +10,7 @@
   import CompareView from './CompareView.svelte';
   import { ask } from '@tauri-apps/plugin-dialog';
   import { moveToTrash, showToast } from '../actions';
-  import { formatBytes, formatCount, formatDayDateShort } from '../utils';
+  import { formatBytes, formatCount, photoDateShort } from '../utils';
   import type { Photo } from '../types';
 
   /** Clean up: duplicate copies, burst frames (best frame picked), and blurry or badly exposed photos. */
@@ -123,7 +123,7 @@
             <div class="thumb"><LazyPreview path={p.path} revision={p.source_revision} alt="" /></div>
             <span class="tag">{kept(g) === p.id ? (p.id === g[0].id ? 'Best · Keep' : 'Keep') : 'Trash'}</span>
             <span class="meta" title={p.path}>{name(p)}</span>
-            <span class="meta muted">{folder(p)} · {p.width && p.height ? `${p.width}×${p.height} · ` : ''}{formatBytes(p.size)} · {formatDayDateShort(p.mtime)}</span>
+            <span class="meta muted">{folder(p)} · {p.width && p.height ? `${p.width}×${p.height} · ` : ''}{formatBytes(p.size)} · {photoDateShort(p)}</span>
           </button>
         {/each}
       </div>

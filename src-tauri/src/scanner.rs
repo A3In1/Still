@@ -15,6 +15,14 @@ pub fn local_timestamp(naive: chrono::NaiveDateTime) -> Option<i64> {
     at(naive).or_else(|| at(naive + chrono::Duration::hours(1))).map(|d| d.timestamp())
 }
 
+/// False for what videos and Google's files hold when nobody knew the date: zero, which is 1970 or, in
+/// QuickTime, 1904, or a day still to come. (EXIF is not checked: people also set those dates by hand.)
+pub fn clock_was_set(taken: i64) -> bool {
+    const DAY: i64 = 86_400;
+    const QUICKTIME_ZERO: i64 = -2_082_844_800;
+    taken.abs() > DAY && (taken - QUICKTIME_ZERO).abs() > DAY && taken < chrono::Utc::now().timestamp() + 2 * DAY
+}
+
 const PHOTO_EXTS: &[&str] = &[
     "jpg", "jpeg", "png", "webp", "heic", "heif", "hif", "heics", "avif", "apng", "raw", "tiff",
     "tif", "bmp", "gif", "dng", "cr2", "cr3", "nef", "nrw", "arw", "srf", "raf", "orf", "rw2",
@@ -314,14 +322,14 @@ fn read_single_file(
     #[cfg(not(target_os = "macos"))]
     let mut orientation = 1;
     let mut record = if is_photo {
-        let mut taken_at = Some(mtime);
+        let mut taken_at = None;
+        let mut saved_at = None;
         let mut city = None;
         let mut country = None;
         let mut lat = None;
         let mut lng = None;
         let mut width = None;
         let mut height = None;
-        let mut exif_date = false;
 
         if let Ok(file) = std::fs::File::open(path) {
             let mut bufreader = std::io::BufReader::new(file);
@@ -341,28 +349,21 @@ fn read_single_file(
                     height = h.value.get_uint(0);
                 }
 
-                // Use EXIF date if available
-                let dt_field = exif
-                    .get_field(Tag::DateTimeOriginal, In::PRIMARY)
-                    .or_else(|| exif.get_field(Tag::DateTime, In::PRIMARY));
-                exif_date = dt_field.is_some();
-                if let Some(dt) = dt_field {
-                    let s = dt.value.display_as(dt.tag).to_string().replace("\"", "");
-                    // kamadak-exif displays "2024-06-15 14:30:00"; the raw EXIF form is "2024:06:15 14:30:00".
-                    if let Ok(parsed) = chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S")
+                // "2024-06-15 14:30:00" is how kamadak-exif displays a date; the raw EXIF form is "2024:06:15 14:30:00".
+                let date = |tag: Tag, offsets: [Tag; 2]| {
+                    let text = |tag| exif.get_field(tag, In::PRIMARY).map(|f| f.value.display_as(f.tag).to_string().replace('"', ""));
+                    let s = text(tag)?;
+                    let parsed = chrono::NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S")
                         .or_else(|_| chrono::NaiveDateTime::parse_from_str(&s, "%Y:%m:%d %H:%M:%S"))
-                    {
-                        // An EXIF offset makes the wall-clock time an exact instant; without one, read it in the Mac's zone.
-                        let offset = exif
-                            .get_field(Tag::OffsetTimeOriginal, In::PRIMARY)
-                            .or_else(|| exif.get_field(Tag::OffsetTime, In::PRIMARY))
-                            .and_then(|f| f.display_value().to_string().replace('"', "").parse::<chrono::FixedOffset>().ok());
-                        taken_at = match offset {
-                            Some(offset) => parsed.and_local_timezone(offset).single().map(|d| d.timestamp()),
-                            None => local_timestamp(parsed),
-                        };
+                        .ok()?;
+                    // An EXIF offset makes the wall-clock time an exact instant; without one, read it in the Mac's zone.
+                    match offsets.into_iter().find_map(text).and_then(|o| o.parse::<chrono::FixedOffset>().ok()) {
+                        Some(offset) => parsed.and_local_timezone(offset).single().map(|d| d.timestamp()),
+                        None => local_timestamp(parsed),
                     }
-                }
+                };
+                taken_at = date(Tag::DateTimeOriginal, [Tag::OffsetTimeOriginal, Tag::OffsetTime]);
+                saved_at = date(Tag::DateTime, [Tag::OffsetTime, Tag::OffsetTimeOriginal]);
 
                 if let (Some(lat_f), Some(lng_f)) = (
                     exif.get_field(Tag::GPSLatitude, In::PRIMARY),
@@ -391,7 +392,7 @@ fn read_single_file(
             }
         }
 
-        if !exif_date {
+        if taken_at.is_none() {
             #[cfg(target_os = "macos")]
             let exif_datetime = rich.exif_datetime.clone();
             #[cfg(not(target_os = "macos"))]
@@ -408,6 +409,7 @@ fn read_single_file(
             size,
             mtime,
             taken_at,
+            saved_at,
             city,
             country,
             lat,
@@ -425,7 +427,8 @@ fn read_single_file(
             path: path.to_string_lossy().to_string(),
             size,
             mtime,
-            taken_at: Some(mtime),
+            taken_at: rich.taken_at.filter(|t| clock_was_set(*t)),
+            saved_at: None,
             city: None,
             country: None,
             lat: None,
@@ -453,7 +456,6 @@ fn read_single_file(
     }
     record.width = rich.width.or(record.width);
     record.height = rich.height.or(record.height);
-    record.taken_at = rich.taken_at.or(record.taken_at);
     if let (Some(lat), Some(lng)) = (rich.lat, rich.lng) {
         record.lat = Some(lat);
         record.lng = Some(lng);

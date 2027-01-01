@@ -7,6 +7,7 @@ pub mod face_worker;
 pub mod bulk;
 pub mod duplicates;
 pub mod stacks;
+pub mod takeout;
 pub mod edit;
 pub mod indexing;
 pub mod media;
@@ -77,6 +78,9 @@ pub struct PhotoRecord {
     /// On covers: frames in the stack (a RAW+JPEG pair counts once) and whether it holds a RAW.
     pub stack_count: Option<i64>,
     pub stack_raw: bool,
+    /// Where the date comes from: 'photo' (inside the file), 'google' (its Google Photos export file)
+    /// or 'file' (only the file's own date, so uncertain). None until the photo is read again.
+    pub date_source: Option<String>,
 }
 
 use notify::{RecursiveMode, Watcher};
@@ -258,7 +262,7 @@ fn haversine(lat1: f64, lon1: f64, lat2: f64, lon2: f64) -> f64 {
 /// shown read the whole library, so one page of a large library took seconds.
 const PHOTO_COLUMNS: &str = "id, path, COALESCE(taken_at, mtime), city, country, lat, lng, width, height, size+COALESCE((SELECT partner.size FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),0), COALESCE(media_type,'photo'), duration, COALESCE(fs_mtime_ns,'')||COALESCE((SELECT ':'||partner.fs_mtime_ns FROM photos partner WHERE partner.id=photos.paired_id AND photos.pair_role='still'),''),media_subtype,pair_role,paired_id,content_id,still_time_ms,motion_offset,motion_length,frame_count,anim_duration_ms,live_effect,key_time_ms,color_profile,hdr,thumbhash,projection,favorite,archived,trashed_at,stack_id,stack_role,
     CASE WHEN stack_role='cover' THEN (SELECT COUNT(*) FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role<>'raw' AND +s.available=1 AND +s.excluded=0) END,
-    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND +s.available=1 AND +s.excluded=0)";
+    stack_role='cover' AND EXISTS(SELECT 1 FROM photos s WHERE s.stack_id=photos.stack_id AND s.folder_path=photos.folder_path AND s.stack_role='raw' AND +s.available=1 AND +s.excluded=0), date_source";
 /// Everything in the library (People, search); the Timeline additionally hides archived items.
 /// Trashed items have excluded=2, so both exclude them.
 /// Hidden stack members (burst frames, RAW halves) are reached through their cover.
@@ -303,6 +307,7 @@ fn photo_row(row: &rusqlite::Row) -> rusqlite::Result<PhotoRecord> {
         stack_role: row.get(32)?,
         stack_count: row.get(33)?,
         stack_raw: row.get::<_, Option<bool>>(34)?.unwrap_or(false),
+        date_source: row.get(35)?,
     })
 }
 
@@ -943,7 +948,7 @@ async fn update_image_metadata(
         if let Some(taken_at) = taken_at {
             local
                 .execute(
-                    "UPDATE photos SET taken_at=?1 WHERE path=?2",
+                    "UPDATE photos SET taken_at=?1,date_source='photo' WHERE path=?2",
                     rusqlite::params![taken_at, filename],
                 )
                 .map_err(|e| e.to_string())?;

@@ -140,7 +140,7 @@
         newLat: null,
         newLng: null
       });
-      photo = { ...photo, mtime: Math.floor(new Date(dbDate).getTime() / 1000) };
+      photo = { ...photo, mtime: Math.floor(new Date(dbDate).getTime() / 1000), date_source: 'photo' };
       onUpdated(photo);
       isEditingDate = false;
     } catch (e) {
@@ -277,6 +277,11 @@
             </button>
           </div>
           <div class="secondary">{formatTime(photo.mtime)}{zone ? ` · ${zone}` : ''}</div>
+          {#if photo.date_source === 'file'}
+            <div class="secondary">Date uncertain: no capture date was found, so this is the file’s own date.</div>
+          {:else if photo.date_source === 'google'}
+            <div class="secondary">Date from Google Photos</div>
+          {/if}
         {/if}
       </div>
     </div>

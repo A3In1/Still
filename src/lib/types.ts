@@ -32,6 +32,8 @@ export type Photo = {
   stack_role?: 'cover' | 'member' | 'raw' | null;
   stack_count?: number | null; // on covers: frames in the stack (a RAW+JPEG pair counts once)
   stack_raw?: boolean; // on covers: the stack holds a RAW file
+  // Where `mtime` comes from: inside the file, its Google Photos export file, or only the file's own date (uncertain).
+  date_source?: 'photo' | 'google' | 'file' | null;
   media_type: string; // 'photo' | 'video'
   duration: number | null; // seconds, for video
 };

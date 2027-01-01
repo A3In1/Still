@@ -1,4 +1,5 @@
 // Utility functions shared across the app
+import type { Photo } from './types';
 
 export function formatBytes(bytes: number | null): string {
   if (!bytes) return 'Unknown';
@@ -33,6 +34,11 @@ export function formatDayDateShort(mtime: number): string {
   if (!mtime) return 'Unknown Date';
   const d = new Date(mtime * 1000);
   return d.toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' });
+}
+
+/** A photo's date for a one-line caption, saying so when it is only the file's own date. */
+export function photoDateShort(photo: Pick<Photo, 'mtime' | 'date_source'>): string {
+  return formatDayDateShort(photo.mtime) + (photo.date_source === 'file' ? ' (uncertain)' : '');
 }
 
 export function formatTime(mtime: number): string {

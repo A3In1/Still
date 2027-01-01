@@ -19,6 +19,7 @@
 - **People.** On-device face detection and grouping. Name a person once and Still recognises them in new photos; **Review faces** lets you confirm, reject or reassign uncertain matches, and you can merge duplicate people.
 - **Rich media.** HEIC, Live Photos (they play on hover), GIF/animated images, long exposures and videos.
 - **Details and places.** An info panel shows the camera, date, size, dimensions and location on a map. You can edit the name, date, location and description.
+- **Real dates from Google Photos exports.** A photo with no date inside it gets the one from the small `.json` file Google Takeout puts beside it. Without either, Still uses the file's own date and says it is uncertain. Extract all parts of an export into one folder, so each photo sits next to its `.json` file. Still only reads those files.
 - **Search.** `⌘K` (`Ctrl+K`) or `/` opens the command palette to find photos and people fast.
 - **Private by design.** No account, no cloud, no telemetry. Indexes live next to your photos (`.data/` in each folder) and in the app's own data folder. Face models run locally. Fonts are bundled with the app. Network use is limited to update checks, OpenStreetMap map tiles when the info panel shows a photo with a location (or you edit one), and OpenStreetMap place search when you look up a place. See the [privacy policy](https://a3in1.github.io/Still/privacy.html).
 - **Light and dark themes**, and automatic updates.
