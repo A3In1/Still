@@ -1,5 +1,5 @@
 //! Portable folder records are authoritative. The app-cache DB is only a projection.
-use crate::{db, scanner};
+use crate::{db, scanner, takeout};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::Serialize;
 use std::{
@@ -14,11 +14,13 @@ use std::{
 // 7: HEIF brands past byte 64 or outside the old list (`heif`, `hevm`, …) are photos, not videos.
 // 8: EXIF that breaks a rule somewhere still gives its date and place.
 // 9: re-parse once more for 7, because builds with 8 still had the old HEIF sniff.
-pub const PARSER_VERSION: i64 = 9;
+// 10: dates from Google Photos export files, and photos.date_source.
+pub const PARSER_VERSION: i64 = 10;
 /// Bump when project() copies new columns; every folder is then projected in full once.
 // 5: stack_id/stack_role (stacks.rs).
 // 6: rows naming files outside their folder are left out.
-const PROJECTION: i64 = 6;
+// 7: date_source.
+const PROJECTION: i64 = 7;
 
 type Result<T> = std::result::Result<T, String>;
 fn err(e: impl std::fmt::Display) -> String {
@@ -111,12 +113,14 @@ pub fn open_folder(dir: &Path) -> Result<Connection> {
     )
     .map_err(err)?;
     change_tracking(&conn)?;
-    for (column, definition) in [
-        ("decoder_version", "INTEGER NOT NULL DEFAULT 1"),
-        ("scan_depth", "TEXT NOT NULL DEFAULT 'still'"),
+    for (table, column, definition) in [
+        ("face_state", "decoder_version", "INTEGER NOT NULL DEFAULT 1"),
+        ("face_state", "scan_depth", "TEXT NOT NULL DEFAULT 'still'"),
+        // The Google Photos export file last read for this photo (takeout.rs).
+        ("file_state", "sidecar", "TEXT"),
     ] {
         let columns: Vec<String> = conn
-            .prepare("PRAGMA table_info(face_state)")
+            .prepare(&format!("PRAGMA table_info({table})"))
             .map_err(err)?
             .query_map([], |r| r.get(1))
             .map_err(err)?
@@ -124,7 +128,7 @@ pub fn open_folder(dir: &Path) -> Result<Connection> {
             .map_err(err)?;
         if !columns.iter().any(|c| c == column) {
             conn.execute(
-                &format!("ALTER TABLE face_state ADD COLUMN {column} {definition}"),
+                &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
                 [],
             )
             .map_err(err)?;
@@ -292,6 +296,18 @@ fn windows_file_key(path: &Path) -> Option<String> {
     (index != 0).then(|| format!("{}:{index}", info.dwVolumeSerialNumber))
 }
 
+/// When a photo or video was taken, and where that comes from: the date inside it, else the one in its
+/// Google Photos export file, else the file's own date, which is often the day it was downloaded or copied.
+fn date_of(record: &db::MediaRecord, google: impl FnOnce() -> Option<i64>) -> (i64, &'static str) {
+    if let Some(taken) = record.taken_at {
+        return (taken, "photo");
+    }
+    if let Some(taken) = google() {
+        return (taken, "google");
+    }
+    record.saved_at.map_or((record.mtime, "file"), |saved| (saved, "photo"))
+}
+
 impl Indexer {
     pub fn new(data_dir: PathBuf, cache_dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&data_dir).map_err(err)?;
@@ -452,12 +468,12 @@ impl Indexer {
                 [],
             )
             .map_err(err)?;
-            tx.execute(&format!("INSERT INTO photos(path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,folder_path,available,excluded,fs_mtime_ns)
-                SELECT rtrim(?1,'/')||'/'||path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,?1,available,excluded,fs_mtime_ns FROM folder.photos lp WHERE {} AND {named_inside}
+            tx.execute(&format!("INSERT INTO photos(path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,folder_path,available,excluded,fs_mtime_ns,date_source)
+                SELECT rtrim(?1,'/')||'/'||path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,?1,available,excluded,fs_mtime_ns,date_source FROM folder.photos lp WHERE {} AND {named_inside}
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,taken_at=excluded.taken_at,
                 city=excluded.city,country=excluded.country,lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,
                 media_type=excluded.media_type,duration=excluded.duration,portable_id=excluded.portable_id,
-                folder_path=excluded.folder_path,available=excluded.available,excluded=excluded.excluded,fs_mtime_ns=excluded.fs_mtime_ns,
+                folder_path=excluded.folder_path,available=excluded.available,excluded=excluded.excluded,fs_mtime_ns=excluded.fs_mtime_ns,date_source=excluded.date_source,
                 thumbhash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.thumbhash ELSE NULL END,
                 dhash=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.dhash ELSE NULL END,
                 sharpness=CASE WHEN photos.fs_mtime_ns=excluded.fs_mtime_ns AND photos.size=excluded.size THEN photos.sharpness ELSE NULL END,
@@ -599,11 +615,15 @@ impl Indexer {
         progress: &mut impl FnMut(&ScanReport),
     ) -> Result<()> {
         // Newest files first, so recent photos reach the timeline (and faces) before older ones.
+        let mut sidecars = takeout::Sidecars::new(dir.to_path_buf());
         let mut entries: Vec<_> = std::fs::read_dir(dir)
             .map_err(err)?
             .map(|e| {
-                let modified = e.as_ref().ok().and_then(|e| e.metadata().ok()).and_then(|m| m.modified().ok());
-                (modified, e)
+                let meta = e.as_ref().ok().and_then(|e| e.metadata().ok());
+                if let (Ok(e), Some(meta)) = (&e, &meta) {
+                    sidecars.add(&e.file_name(), meta);
+                }
+                (meta.and_then(|m| m.modified().ok()), e)
             })
             .collect();
         entries.sort_by(|a, b| b.0.cmp(&a.0));
@@ -724,9 +744,9 @@ impl Indexer {
                     }
                 };
                 report.checked += 1;
-                let mut existing: Option<(i64,String,i64,i64,bool)> = c.query_row(
-                "SELECT p.id,COALESCE(s.mtime_ns,''),COALESCE(s.size,-1),COALESCE(s.parser_version,0),p.excluded FROM photos p LEFT JOIN file_state s ON s.photo_id=p.id WHERE p.path=?1",
-                [&name], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?))).optional().map_err(err)?;
+                let mut existing: Option<(i64,String,i64,i64,bool,Option<String>)> = c.query_row(
+                "SELECT p.id,COALESCE(s.mtime_ns,''),COALESCE(s.size,-1),COALESCE(s.parser_version,0),p.excluded,s.sidecar FROM photos p LEFT JOIN file_state s ON s.photo_id=p.id WHERE p.path=?1",
+                [&name], |r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?,r.get(5)?))).optional().map_err(err)?;
                 // Same-device rename: only reuse a single matching inode/stat when old name is absent,
                 // or differs only in case (a case-insensitive volume still finds the old name).
                 if existing.is_none() && !before.2.is_empty() {
@@ -740,12 +760,16 @@ impl Indexer {
                             params![name, candidates[0].0],
                         )
                         .map_err(err)?;
-                        existing = Some((candidates[0].0, before.0.clone(), before.1, 0, false));
+                        existing = Some((candidates[0].0, before.0.clone(), before.1, 0, false, None));
                     }
                 }
-                if let Some((id, mtime, size, version, excluded)) = &existing {
+                let sidecar = sidecars.find(&name);
+                if let Some((id, mtime, size, version, excluded, read)) = &existing {
+                    // A Google file that is new or changed (exports often arrive in parts) is read again.
+                    // One that is gone changes nothing: people delete them once the photos are in Still.
+                    let same_sidecar = sidecar.is_none_or(|s| read.as_ref() == Some(&s.stamp));
                     if *excluded
-                        || (mtime == &before.0 && *size == before.1 && *version == PARSER_VERSION)
+                        || (mtime == &before.0 && *size == before.1 && *version == PARSER_VERSION && same_sidecar)
                     {
                         c.execute("INSERT OR IGNORE INTO seen VALUES(?1)", [id])
                             .map_err(err)?;
@@ -776,11 +800,18 @@ impl Indexer {
                 }
                 let format = format!("{kind:?}");
                 record.path = name.clone();
-                c.execute("INSERT INTO photos(path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,available,fs_mtime_ns)
-                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,lower(hex(randomblob(16))),1,?13)
+                let known: Option<i64> = c
+                    .query_row("SELECT taken_at FROM photos WHERE path=?1 AND available=1 AND date_source='google'", [&name], |r| r.get::<_, Option<i64>>(0))
+                    .optional()
+                    .map_err(err)?
+                    .flatten();
+                let google = || sidecar.and_then(|s| sidecars.taken(s)).or(known);
+                let (taken_at, date_source) = date_of(&record, google);
+                c.execute("INSERT INTO photos(path,size,mtime,taken_at,city,country,lat,lng,width,height,media_type,duration,portable_id,available,fs_mtime_ns,date_source)
+                VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,lower(hex(randomblob(16))),1,?13,?14)
                 ON CONFLICT(path) DO UPDATE SET size=excluded.size,mtime=excluded.mtime,taken_at=excluded.taken_at,city=excluded.city,country=excluded.country,
-                lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,media_type=excluded.media_type,duration=excluded.duration,available=1,fs_mtime_ns=excluded.fs_mtime_ns,camera=NULL",
-                params![record.path,record.size,record.mtime,record.taken_at,record.city,record.country,record.lat,record.lng,record.width,record.height,record.media_type,record.duration,before.0]).map_err(err)?;
+                lat=excluded.lat,lng=excluded.lng,width=excluded.width,height=excluded.height,media_type=excluded.media_type,duration=excluded.duration,available=1,fs_mtime_ns=excluded.fs_mtime_ns,date_source=excluded.date_source,camera=NULL",
+                params![record.path,record.size,record.mtime,taken_at,record.city,record.country,record.lat,record.lng,record.width,record.height,record.media_type,record.duration,before.0,date_source]).map_err(err)?;
                 c.execute("UPDATE photos SET media_subtype=CASE WHEN pair_role='still' THEN 'live' ELSE ?2 END,content_id=?3,frame_count=?4,anim_duration_ms=?5,motion_offset=?6,motion_length=?7,still_time_ms=?8,color_profile=?9 WHERE path=?1",
                 params![name,rich.media_subtype,rich.content_id,rich.frame_count,rich.anim_duration_ms,rich.motion_offset,rich.motion_length,rich.still_time_ms,rich.color_profile]).map_err(err)?;
                 c.execute(
@@ -791,10 +822,10 @@ impl Indexer {
                 if record.media_type == "video" {
                     c.execute("UPDATE face_state SET status='running' WHERE photo_id=(SELECT paired_id FROM photos WHERE path=?1)",[&name]).map_err(err)?;
                 }
-                c.execute("INSERT INTO file_state(photo_id,mtime_ns,size,generation,parser_version,file_key)
-                SELECT id,?2,?3,?4,?6,?5 FROM photos WHERE path=?1
-                ON CONFLICT(photo_id) DO UPDATE SET mtime_ns=excluded.mtime_ns,size=excluded.size,generation=excluded.generation,parser_version=excluded.parser_version,file_key=excluded.file_key",
-                params![name,before.0,before.1,generation,before.2,PARSER_VERSION]).map_err(err)?;
+                c.execute("INSERT INTO file_state(photo_id,mtime_ns,size,generation,parser_version,file_key,sidecar)
+                SELECT id,?2,?3,?4,?6,?5,?7 FROM photos WHERE path=?1
+                ON CONFLICT(photo_id) DO UPDATE SET mtime_ns=excluded.mtime_ns,size=excluded.size,generation=excluded.generation,parser_version=excluded.parser_version,file_key=excluded.file_key,sidecar=excluded.sidecar",
+                params![name,before.0,before.1,generation,before.2,PARSER_VERSION,sidecar.map(|s| &s.stamp)]).map_err(err)?;
                 c.execute(
                     "INSERT OR IGNORE INTO seen SELECT id FROM photos WHERE path=?1",
                     [&name],
@@ -1034,6 +1065,132 @@ mod tests {
             .collect::<rusqlite::Result<_>>().unwrap();
         assert_eq!(paths, vec![crate::paths::text(&root.join("a.jpg")).unwrap()]);
         drop(guard);
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    /// A Google Photos export as it lands on disk in 2026: every file carries the day it was unzipped.
+    #[test]
+    fn a_google_export_is_dated_by_when_photos_were_taken() {
+        use std::time::{Duration, SystemTime};
+        let base = std::env::temp_dir().join(format!("still-takeout-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let root = base.join("Takeout/Google Photos/Photos from 2014");
+        std::fs::create_dir_all(&root).unwrap();
+        let root = crate::paths::canonicalize(&root).unwrap();
+        const DOWNLOADED: i64 = 1_766_570_400; // 24 Dec 2025
+        const AUGUST_2014: i64 = 1_408_104_000; // 15 Aug 2014, 12:00 UTC
+        let downloaded = |path: &Path| {
+            let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+            file.set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(DOWNLOADED as u64)).unwrap();
+        };
+        let photo = |name: &str| {
+            let path = root.join(name);
+            image::RgbImage::from_pixel(8, 8, image::Rgb([200, 100, 50])).save(&path).unwrap();
+            downloaded(&path);
+        };
+        let json = |name: &str, title: &str, taken: i64| {
+            let path = root.join(name);
+            let body = format!(
+                r#"{{"title":"{title}","description":"","imageViews":"3","creationTime":{{"timestamp":"1420000000","formatted":"31 Dec 2014, 04:26:40 UTC"}},"photoTakenTime":{{"timestamp":"{taken}","formatted":"15 Aug 2014, 12:00:00 UTC"}},"geoData":{{"latitude":0.0,"longitude":0.0,"altitude":0.0,"latitudeSpan":0.0,"longitudeSpan":0.0}}}}"#
+            );
+            std::fs::write(&path, body).unwrap();
+            downloaded(&path);
+        };
+        photo("IMG-20140815-WA0001.jpg");
+        json("IMG-20140815-WA0001.jpg.supplemental-metadata.json", "IMG-20140815-WA0001.jpg", AUGUST_2014);
+        photo("IMG_1.jpg");
+        json("IMG_1.jpg.supplemental-metadata.json", "IMG_1.jpg", AUGUST_2014 + 60);
+        photo("IMG_1(1).jpg");
+        json("IMG_1.jpg.supplemental-metadata(1).json", "IMG_1.jpg", AUGUST_2014 + 3600);
+        photo("IMG_1-edited.jpg");
+        // Its own date wins, even where Google says something else.
+        photo("camera.jpg");
+        scanner::update_metadata(root.join("camera.jpg").to_str().unwrap(), Some("2013-02-03T10:20".into()), None, None, None).unwrap();
+        json("camera.jpg.supplemental-metadata.json", "camera.jpg", AUGUST_2014);
+        photo("alone.jpg");
+        photo("later.jpg");
+        json("metadata.json", "Photos from 2014", AUGUST_2014);
+        let video = root.join("PXL_20140815_202602411.mp4");
+        std::fs::write(&video, [&24u32.to_be_bytes()[..], b"ftypisom\0\0\0\0isommp42", &[0; 64]].concat()).unwrap();
+        downloaded(&video);
+        json("PXL_20140815_202602411.mp4.supplemental-metada.json", "PXL_20140815_202602411.mp4", AUGUST_2014 + 7200);
+
+        let contents = || -> std::collections::BTreeMap<String, Vec<u8>> {
+            std::fs::read_dir(&root)
+                .unwrap()
+                .map(|e| e.unwrap().path())
+                .filter(|p| p.is_file())
+                .map(|p| (p.file_name().unwrap().to_string_lossy().into_owned(), std::fs::read(&p).unwrap()))
+                .collect()
+        };
+        let before = contents();
+
+        let indexer = Indexer::new(base.join("data"), base.join("cache")).unwrap();
+        let conn = db::init_db(base.join("cache/catalog.db").to_str().unwrap()).unwrap();
+        prepare_search(&conn).unwrap();
+        let catalog = Mutex::new(Some(conn));
+        let scan = || {
+            let report = indexer.scan(&root, &catalog, |_| {});
+            assert!(report.errors.is_empty(), "{:?}", report.errors);
+            report
+        };
+        // What the timeline sorts and groups by, and the mark the app shows.
+        let date = |name: &str| -> (i64, String) {
+            let guard = catalog.lock().unwrap();
+            let path = crate::paths::text(&root.join(name)).unwrap();
+            let sql = "SELECT COALESCE(taken_at,mtime),COALESCE(date_source,'') FROM photos WHERE path=?1 AND available=1";
+            guard.as_ref().unwrap().query_row(sql, [path], |r| Ok((r.get(0)?, r.get(1)?))).unwrap()
+        };
+        let google = |t: i64| (t, "google".to_string());
+        let own = |y, m, d, h, min| {
+            let wall = chrono::NaiveDate::from_ymd_opt(y, m, d).unwrap().and_hms_opt(h, min, 0).unwrap();
+            (scanner::local_timestamp(wall).unwrap(), "photo".to_string())
+        };
+        let check_all = || {
+            assert_eq!(date("IMG-20140815-WA0001.jpg"), google(AUGUST_2014));
+            assert_eq!(date("IMG_1.jpg"), google(AUGUST_2014 + 60));
+            assert_eq!(date("IMG_1(1).jpg"), google(AUGUST_2014 + 3600));
+            assert_eq!(date("IMG_1-edited.jpg"), google(AUGUST_2014 + 60));
+            assert_eq!(date("PXL_20140815_202602411.mp4"), google(AUGUST_2014 + 7200));
+            assert_eq!(date("camera.jpg"), own(2013, 2, 3, 10, 20));
+            assert_eq!(date("alone.jpg"), (DOWNLOADED, "file".into()));
+        };
+        scan();
+        check_all();
+        assert_eq!(date("later.jpg"), (DOWNLOADED, "file".into()));
+        assert_eq!(contents(), before, "an export is only read");
+        assert_eq!(scan().indexed, 0, "nothing is read twice");
+
+        // A library indexed by an older Still, which dated these photos by the download.
+        {
+            let local = open_folder(&root).unwrap();
+            local.execute("UPDATE photos SET taken_at=mtime,date_source=NULL", []).unwrap();
+            local.execute("UPDATE file_state SET parser_version=9,sidecar=NULL", []).unwrap();
+        }
+        scan();
+        check_all();
+
+        // The next part of the export brings a missing file; only that photo is read again.
+        json("later.jpg.supplemental-metadata.json", "later.jpg", AUGUST_2014 + 86_400);
+        assert_eq!(scan().indexed, 1);
+        assert_eq!(date("later.jpg"), google(AUGUST_2014 + 86_400));
+
+        // A date set by hand stays, whatever Google's file says afterwards.
+        scanner::update_metadata(root.join("later.jpg").to_str().unwrap(), Some("1999-12-31T23:00".into()), None, None, None).unwrap();
+        json("later.jpg.supplemental-metadata.json", "later.jpg", AUGUST_2014 + 86_400 * 20);
+        scan();
+        assert_eq!(date("later.jpg"), own(1999, 12, 31, 23, 0));
+
+        // Tidying up the export's files afterwards does not lose the dates, nor does describing a photo.
+        for entry in std::fs::read_dir(&root).unwrap() {
+            let path = entry.unwrap().path();
+            if path.extension().is_some_and(|e| e == "json") {
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+        scanner::update_metadata(root.join("IMG_1.jpg").to_str().unwrap(), None, None, None, Some("Beach".into())).unwrap();
+        assert_eq!(scan().indexed, 1);
+        check_all();
         let _ = std::fs::remove_dir_all(&base);
     }
 

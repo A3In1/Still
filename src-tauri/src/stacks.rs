@@ -33,6 +33,8 @@ pub struct Row {
     pub camera: Option<String>,
     pub cover: bool,
     pub off: i64,
+    /// Dated by the file only. Files copied or unzipped together share a second without being a burst.
+    pub undated: bool,
 }
 
 fn stem(path: &str) -> String {
@@ -70,6 +72,7 @@ pub fn group(rows: &[Row]) -> Vec<Option<(String, &'static str)>> {
     let burstable = |f: usize| {
         rows[f].camera.as_deref().is_some_and(|c| !c.is_empty())
             && rows[f].off == 0
+            && !rows[f].undated
             && raw_of[f].is_none_or(|r: usize| rows[r].off == 0)
     };
     let mut stacks: Vec<Vec<usize>> = Vec::new();
@@ -125,7 +128,7 @@ pub fn regroup(conn: &Connection, dir: &Path) -> Result<()> {
     let _span = crate::media::perf::Span::new("stacks");
     type Stored = (i64, Option<String>, Option<String>);
     let mut rows: Vec<(Row, Stored)> = conn
-        .prepare(&format!("SELECT id,portable_id,path,COALESCE(media_format,''),COALESCE(taken_at,mtime),camera,stack_cover,stack_off,stack_id,stack_role
+        .prepare(&format!("SELECT id,portable_id,path,COALESCE(media_format,''),COALESCE(taken_at,mtime),camera,stack_cover,stack_off,stack_id,stack_role,COALESCE(date_source='file',0)
             FROM photos WHERE {ELIGIBLE} AND portable_id IS NOT NULL"))
         .map_err(err)?
         .query_map([], |r| {
@@ -140,6 +143,7 @@ pub fn regroup(conn: &Connection, dir: &Path) -> Result<()> {
                     camera: r.get(5)?,
                     cover: r.get(6)?,
                     off: r.get(7)?,
+                    undated: r.get(10)?,
                 },
                 (r.get(0)?, r.get(8)?, r.get(9)?),
             ))
@@ -149,7 +153,7 @@ pub fn regroup(conn: &Connection, dir: &Path) -> Result<()> {
         .map_err(err)?;
     // The camera model is only read (from the file's EXIF) for photos taken within a second of
     // another stem, so a library without bursts costs no file reads; '' records "no model".
-    let mut times: Vec<(i64, String)> = rows.iter().map(|(r, _)| (r.time, stem(&r.path))).collect();
+    let mut times: Vec<(i64, String)> = rows.iter().filter(|(r, _)| !r.undated).map(|(r, _)| (r.time, stem(&r.path))).collect();
     times.sort();
     times.dedup_by(|a, b| a.1 == b.1);
     let mut near = HashSet::new();
@@ -343,6 +347,12 @@ mod tests {
             r.off = 1;
         }
         assert!(roles(&off).iter().all(Option::is_none));
+        // Files unzipped in the same second are no burst.
+        let mut undated = rows.clone();
+        for r in &mut undated {
+            r.undated = true;
+        }
+        assert!(roles(&undated).iter().all(Option::is_none));
     }
 
     #[test]

@@ -100,6 +100,8 @@ pub fn init_db(db_path: &str) -> Result<Connection> {
         ("photos", "stack_cover", "INTEGER NOT NULL DEFAULT 0"),
         ("photos", "stack_off", "INTEGER NOT NULL DEFAULT 0"),
         ("photos", "camera", "TEXT"),
+        // Where taken_at comes from: 'photo', 'google' (takeout.rs) or 'file' (a guess: the file's own date).
+        ("photos", "date_source", "TEXT"),
         // Catalog-only, derived like thumbhash (duplicates.rs): dHash of the grid thumbnail, xxh3 of the file.
         ("photos", "dhash", "INTEGER"),
         ("photos", "content_hash", "TEXT"),
@@ -165,7 +167,10 @@ pub struct MediaRecord {
     pub path: String,
     pub size: i64,
     pub mtime: i64,
+    /// The capture date inside the file, if it has one.
     pub taken_at: Option<i64>,
+    /// EXIF DateTime: when the file was last saved by a camera or an editor. Only a stand-in.
+    pub saved_at: Option<i64>,
     pub city: Option<String>,
     pub country: Option<String>,
     pub lat: Option<f64>,

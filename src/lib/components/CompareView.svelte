@@ -6,7 +6,7 @@
   import { invoke, convertFileSrc } from '@tauri-apps/api/core';
   import { fade } from 'svelte/transition';
   import { moveToTrash } from '../actions';
-  import { formatBytes, formatDayDateShort } from '../utils';
+  import { formatBytes, photoDateShort } from '../utils';
   import type { Photo } from '../types';
 
   export let photos: Photo[];
@@ -104,7 +104,7 @@
         <figcaption>
           <div class="meta">
             <span class="name" title={p.path}>{name(p)}</span>
-            <span class="muted">{p.width && p.height ? `${p.width}×${p.height} · ` : ''}{formatBytes(p.size)} · {formatDayDateShort(p.mtime)}</span>
+            <span class="muted">{p.width && p.height ? `${p.width}×${p.height} · ` : ''}{formatBytes(p.size)} · {photoDateShort(p)}</span>
           </div>
           <button class="text" on:click={() => trash(shown.filter((o) => o.id !== p.id).map((o) => o.id))} title="Move the other photos to the Trash">Keep only this</button>
           <button class="icon danger" on:click={() => trash([p.id])} aria-label="Move to Trash" title="Move to Trash">

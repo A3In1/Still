@@ -10,6 +10,7 @@ Instructions for anyone (human or agent) changing Still. Read this first. The us
 | `src-tauri/src/` | Rust backend (Tauri 2): `scanner.rs`, `indexing.rs`, `db.rs`, `edit.rs`, `media/`, `ml/`, `people.rs`, `updates.rs`, … |
 | `src-tauri/src/media/native.m` | Objective-C bridge to ImageIO / AVFoundation / Vision. Compiled by `build.rs` on macOS only. |
 | `src-tauri/resources/models/` | ONNX models. Downloaded by `npm run fetch:models` and kept out of git. |
+| `src-tauri/src/takeout.rs` | Finds the JSON file Google Photos exports put beside a photo, and reads its date. Order in `indexing::date_of`: date inside the file, then Google's, then the file's own (`date_source='file'`, shown as uncertain). |
 | `src-tauri/src/places.rs`, `places.bin` | Offline "nearest city" lookup. `scripts/pack_places.mjs` packs the data. |
 | `src-tauri/vendor/osakit/` | crates.io source with fewer features turned on; see the note in its `Cargo.toml`. |
 | `scripts/fetch_models.sh` | Model download script. Checks every file against a pinned SHA-256. |
